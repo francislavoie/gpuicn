@@ -155,6 +155,14 @@ so it can copy a component into the app later without changing its imports.
 
 <a href="https://raw.githubusercontent.com/karyalabs/assets/main/matty/readme/threads-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/karyalabs/assets/main/matty/readme/threads-dark.png"><img src="https://raw.githubusercontent.com/karyalabs/assets/main/matty/readme/threads-light.png" alt="The Threads view with a thread open" width="100%"></picture></a>
 
+[Bonsai](https://github.com/karyalabs/bonsai) is a native Git client for
+macOS. It uses the crate for the controls around the commit graph and diffs.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://karyalabs.dev/shots/bonsai-dark.webp">
+  <img src="https://karyalabs.dev/shots/bonsai-light.webp" alt="Bonsai on macOS" width="100%">
+</picture>
+
 ## Contributing
 
 Bug reports, parity gaps and component requests are welcome as
