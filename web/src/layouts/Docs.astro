@@ -4,6 +4,7 @@ import Sidebar from "../components/Sidebar.astro"
 
 interface Props {
   title: string
+  pageTitle?: string
   /** Where the page sits, such as "Get started" or "Components". Shown above the title. */
   part: string
   /** Makes `part` a link, such as "/components/". */
@@ -16,7 +17,7 @@ interface Props {
 const { title, part, partHref, lede, description = lede, current = Astro.url.pathname } = Astro.props
 ---
 
-<Base title={title} description={description}>
+<Base title={Astro.props.pageTitle ?? title} description={description}>
   <div class="page">
     <Sidebar current={current} />
     <article class="body" data-article>
