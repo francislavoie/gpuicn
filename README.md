@@ -5,8 +5,8 @@
   <p>Native, editable UI components for <a href="https://www.gpui.rs/">GPUI</a>.</p>
   <p>
     <a href="https://karyalabs.dev/gpuicn/">Catalog</a> ·
-    <a href="https://github.com/karyalabs/gpuicn/blob/main/docs/registry.md">Install</a> ·
-    <a href="https://github.com/karyalabs/gpuicn/blob/main/docs/theming.md">Theming</a> ·
+    <a href="https://karyalabs.dev/gpuicn/installation/">Install</a> ·
+    <a href="https://karyalabs.dev/gpuicn/theming/">Theming</a> ·
     <a href="https://github.com/karyalabs/gpuicn/issues">Issues</a>
   </p>
 </div>
@@ -17,6 +17,10 @@ shadcn/ui, it copies the Rust source into your app, so you own every line and
 can change any of it. Behavior comes from [GPUI Kit](https://github.com/longbridge/gpui-kit);
 gpuicn adds the Nova styling, a themeable token system and larger desktop
 components.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/karyalabs/gpuicn/main/docs/images/catalog-components.png" alt="gpuicn component catalog" width="100%">
+</p>
 
 > [!WARNING]
 > gpuicn is experimental. APIs and styling can change between releases; `gpuicn diff`
@@ -80,10 +84,6 @@ repository opens a small app built from the `gpuicn` and `gpui-kit` crates
 alone; the [crate README](https://github.com/karyalabs/gpuicn/blob/main/crates/ui/README.md)
 has its Cargo.toml and `main.rs`.
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/karyalabs/gpuicn/main/docs/images/catalog-components.png" alt="gpuicn component catalog" width="100%">
-</p>
-
 ## Everyday commands
 
 | Command | What it does |
@@ -104,6 +104,7 @@ has its Cargo.toml and `main.rs`.
 
 ## Learn more
 
+- [Bringing shadcn/ui to Rust with gpuicn](https://aryak.dev/blog/gpuicn-shadcn-ui-rust-gpui/): add a button, change it and check what an update would overwrite
 - [Catalog](https://karyalabs.dev/gpuicn/): live GPUI/WASM previews, usage and API for every component
 - [Install and update](https://github.com/karyalabs/gpuicn/blob/main/docs/registry.md): what `init` does, manual setup, upgrading
 - [Theming](https://github.com/karyalabs/gpuicn/blob/main/docs/theming.md): colors, density, type, radius, motion, and importing shadcn themes
@@ -143,6 +144,16 @@ cargo run --release -p gpuicn-showcase --features gpui_platform/runtime_shaders
 
 gpuicn Workspace combines projects, tasks and local chat with saved state; pass
 `-- --catalog` for the component gallery. See [showcase packaging](https://github.com/karyalabs/gpuicn/blob/main/docs/showcase.md).
+
+## Built with gpuicn
+
+[Matty](https://github.com/karyalabs/matty) is a native Mattermost client.
+Open a [thread](https://github.com/karyalabs/matty/blob/master/crates/matty-app/src/threads.rs)
+and you'll see gpuicn's avatars and buttons alongside the replies. Matty
+[re-exports the crate](https://github.com/karyalabs/matty/blob/master/crates/matty-app/src/ui/mod.rs)
+so it can copy a component into the app later without changing its imports.
+
+<a href="https://raw.githubusercontent.com/karyalabs/assets/main/matty/readme/threads-light.png"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/karyalabs/assets/main/matty/readme/threads-dark.png"><img src="https://raw.githubusercontent.com/karyalabs/assets/main/matty/readme/threads-light.png" alt="The Threads view with a thread open" width="100%"></picture></a>
 
 ## Contributing
 
