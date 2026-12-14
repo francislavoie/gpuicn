@@ -12,17 +12,16 @@ use super::theme::{
 };
 pub use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::base::{
-    InputBase,
-    input::{InputBaseState, InputEditorStyle, InputModeKind},
+    InputBase, RoleOverride,
+    input::{InputAccessibility, InputBaseState, InputEditorStyle, InputModeKind},
 };
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::{
-    AccessibleAction, App, ClipboardItem, ContentMask, Context, ElementId, Entity,
-    EntityInputHandler as _, EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, UnderlineStyle, Window, canvas, point,
-    prelude::FluentBuilder as _, px,
+    App, ClipboardItem, ContentMask, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    UnderlineStyle, Window, canvas, point, prelude::FluentBuilder as _, px,
 };
 
 type PasteHandler = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
@@ -751,6 +750,21 @@ impl InputCore {
             state.set_disabled(self.disabled, cx);
             state.set_readonly(self.read_only, cx);
             state.set_editor_style(editor_style);
+            // The editor owns keyboard focus, text runs and accessible actions.
+            // Project the field there, leaving just one accessible input.
+            let presentation = state.presentation();
+            let masked = presentation.is_masked();
+            let role = if masked {
+                Role::PasswordInput
+            } else {
+                Role::TextInput
+            };
+            state.set_accessibility(
+                InputAccessibility::new(Some(role))
+                    .with_label(self.label)
+                    .with_placeholder(Some(presentation.placeholder().clone()))
+                    .with_value_exposed(!masked),
+            );
             // Single-line inputs start at the reading edge; Kit leaves
             // multi-line alignment to the text itself.
             state.set_text_align(direction.start_align(), cx);
@@ -760,43 +774,26 @@ impl InputCore {
         let read = state.read(cx);
         let focus_handle = read.focus_handle(cx);
         let focused = focus_handle.is_focused(window) && !self.disabled;
-        let value = read.value();
-        let placeholder = read.presentation().placeholder().clone();
-        let action_state = state.clone();
         let click_state = state.clone();
-        let a11y_focus = state.clone();
         let paste_handler = self
             .paste_handler
             .filter(|_| !self.disabled && !self.read_only);
         let root = InputBase::new(ElementId::from((kind, state.entity_id())))
             .focused(focused)
             .disabled(self.disabled)
-            .when_some(self.label, |root, label| root.accessibility_label(label))
-            .aria_value(value)
-            .aria_placeholder(placeholder)
+            .role(if self.disabled || self.read_only || self.invalid {
+                RoleOverride::Role(Role::Group)
+            } else {
+                RoleOverride::Presentational
+            })
             .when(self.read_only, |root| root.aria_description(read_only_text))
             .when(self.invalid, |root| root.aria_description(invalid_text))
             .when(direction.is_rtl(), |root| {
                 root.key_context(locale::RTL_INPUT_CONTEXT)
             })
             .when(!self.disabled, |root| {
-                root.on_a11y_action(AccessibleAction::Focus, move |_, window, cx| {
-                    a11y_focus.update(cx, |state, cx| state.focus(window, cx));
-                })
-            })
-            .when(!self.disabled, |root| {
                 root.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     click_state.update(cx, |state, cx| state.focus(window, cx));
-                })
-            })
-            .when(!self.disabled && !self.read_only, |root| {
-                root.on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
-                    if let Some(gpui_kit::accesskit::ActionData::Value(value)) = data {
-                        action_state.update(cx, |state, cx| {
-                            let end = state.value().encode_utf16().count();
-                            state.replace_text_in_range(Some(0..end), value, window, cx);
-                        });
-                    }
                 })
             })
             .flex()
