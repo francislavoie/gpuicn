@@ -4,6 +4,14 @@ Notable changes to gpuicn. Detailed notes for each release are in
 [docs/releases](docs/releases/). Installed source never updates itself; run
 `gpuicn diff` after upgrading to see what a release changes in your copy.
 
+## 0.14.3
+
+### Fixed
+
+- Inputs and textareas expose accessibility information on the focused
+  editor so screen readers can follow keyboard focus. Masked fields
+  suppress their value and expose the password role (#264).
+
 ## 0.14.2
 
 ### Dependencies
