@@ -159,12 +159,30 @@ impl RenderOnce for Resizable {
         let theme = UiTheme::read(cx).clone();
         let first_limits = self.first_limits;
         let second_limits = self.second_limits;
-        let (first_size, second_size, low, high) = geometry(
-            extent(axis, state.read(cx).bounds),
-            self.size,
-            first_limits,
-            second_limits,
-        );
+        let preferred = self.size;
+        // The group measures its extent while painting, so in the frame it
+        // first shows it has none, and after a resize the old one. The first
+        // pane takes the asked size within what is known, and the second
+        // the rest of the space the group really has, so neither is drawn
+        // at a size it gives up a frame later.
+        let measured = extent(axis, state.read(cx).bounds) > 0.;
+        let (first_size, _, low, high) = if measured {
+            geometry(
+                extent(axis, state.read(cx).bounds),
+                preferred,
+                first_limits,
+                second_limits,
+            )
+        } else {
+            let first = if preferred.is_finite() {
+                preferred.clamp(first_limits.min, first_limits.max)
+            } else {
+                first_limits.min
+            };
+            (first, second_limits.min, first, first)
+        };
+        // Past this the group scrolls rather than squeeze the second pane.
+        let least = px(first_size + HANDLE + second_limits.min);
         let focus = state.read(cx).focus.clone();
         let movable = high > low;
         let down_state = state.clone();
@@ -297,13 +315,9 @@ impl RenderOnce for Resizable {
         let panes = div()
             .flex()
             .flex_shrink_0()
-            .when(horizontal, |el| {
-                el.w(px(first_size + second_size + HANDLE)).h_full()
-            })
+            .when(horizontal, |el| el.w_full().min_w(least).h_full())
             .when(!horizontal, |el| {
-                el.flex_col()
-                    .h(px(first_size + second_size + HANDLE))
-                    .w_full()
+                el.flex_col().h_full().min_h(least).w_full()
             })
             .child(
                 div()
@@ -318,12 +332,12 @@ impl RenderOnce for Resizable {
             .child(handle)
             .child(
                 div()
-                    .flex_shrink_0()
+                    .flex_1()
                     .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(horizontal, |el| el.w(px(second_size)).h_full())
-                    .when(!horizontal, |el| el.h(px(second_size)).w_full())
+                    .when(horizontal, |el| el.h_full())
+                    .when(!horizontal, |el| el.w_full())
                     .child(self.second),
             );
         div()
@@ -336,9 +350,14 @@ impl RenderOnce for Resizable {
             .child(
                 canvas(
                     move |bounds, _, cx| {
+                        // Draw again only when the first pane's size, which
+                        // the measured extent clamps, differs from the one
+                        // just laid out.
+                        let (first, _, _, _) =
+                            geometry(extent(axis, bounds), preferred, first_limits, second_limits);
                         measure_state.update(cx, |state, cx| {
-                            if state.bounds != bounds {
-                                state.bounds = bounds;
+                            state.bounds = bounds;
+                            if first != first_size {
                                 cx.notify();
                             }
                         });
@@ -437,6 +456,83 @@ mod interaction_tests {
                 )
         }
     }
+    /// Notes each pane's width, frame by frame.
+    struct Recorded {
+        width: Pixels,
+        widths: Rc<std::cell::RefCell<Vec<(Pixels, Pixels)>>>,
+    }
+    impl Render for Recorded {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (first, second) = (self.widths.clone(), self.widths.clone());
+            let pane = |note: Rc<std::cell::RefCell<Vec<(Pixels, Pixels)>>>, second: bool| {
+                canvas(
+                    move |bounds, _, _| {
+                        let mut widths = note.borrow_mut();
+                        if second {
+                            if let Some(last) = widths.last_mut() {
+                                last.1 = bounds.size.width;
+                            }
+                        } else {
+                            widths.push((bounds.size.width, px(0.)));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full()
+            };
+            div().w(self.width).h(px(300.)).child(
+                Resizable::new("test.split", "Resize test", px(200.))
+                    .first(pane(first, false))
+                    .second(pane(second, true))
+                    .first_limits(PaneLimits::new(px(160.), px(400.)))
+                    .second_limits(PaneLimits::new(px(240.), px(800.))),
+            )
+        }
+    }
+
+    /// Every frame splits the group as asked: the one it first shows in,
+    /// before it has measured itself, and the one after the window grows,
+    /// before it has measured itself again.
+    #[test]
+    fn every_frame_splits_at_the_asked_size() {
+        let dispatcher = gpui_kit::TestDispatcher::new(0);
+        let mut cx = TestAppContext::build(dispatcher.clone(), None);
+        cx.update(|cx| UiTheme::set(cx, UiTheme::neutral_light()));
+        let widths = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = widths.clone();
+        let window = cx.add_window(move |_, _| Recorded {
+            width: px(700.),
+            widths: recorded,
+        });
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        };
+        for _ in 0..2 {
+            draw(&mut cx);
+        }
+        assert!(!widths.borrow().is_empty());
+        assert!(
+            widths.borrow().iter().all(|w| *w == (px(200.), px(492.))),
+            "pane widths, frame by frame: {:?}",
+            widths.borrow()
+        );
+        widths.borrow_mut().clear();
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.width = px(900.);
+                cx.notify();
+            })
+            .unwrap();
+        draw(&mut cx);
+        assert!(!widths.borrow().is_empty());
+        assert!(
+            widths.borrow().iter().all(|w| *w == (px(200.), px(692.))),
+            "pane widths after the resize, frame by frame: {:?}",
+            widths.borrow()
+        );
+    }
+
     #[test]
     fn pointer_and_keyboard_share_bounds_and_release_ends_drag() {
         // Declared first so it is dropped after `cx`: GPUI Kit 0.8 deadlocks when

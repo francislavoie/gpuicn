@@ -4,6 +4,12 @@ Notable changes to gpuicn. Detailed notes for each release are in
 [docs/releases](docs/releases/). Installed source never updates itself; run
 `gpuicn diff` after upgrading to see what a release changes in your copy.
 
+## Unreleased
+
+### Fixed
+
+- Resizable: the panes take their asked sizes in the frame the group first shows and in the frame after a resize, instead of both starting at their minimum size (or the old extent) and moving a frame later.
+
 ## 0.15.0
 
 ### Changed
