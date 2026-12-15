@@ -4,6 +4,12 @@ Notable changes to gpuicn. Detailed notes for each release are in
 [docs/releases](docs/releases/). Installed source never updates itself; run
 `gpuicn diff` after upgrading to see what a release changes in your copy.
 
+## Unreleased
+
+### Fixed
+
+- Message: rows with a copy prefix scroll into view without a stall on Linux. Their invisible copy-group markers use characters interface fonts have, so the text system no longer tries every installed font for each row; in Matty's transcript with about 380 fonts installed, the median scroll frame went from 22 ms to 8.5 ms. A marker character in the reader's own text is copied as written.
+
 ## 0.15.0
 
 ### Changed

@@ -905,8 +905,12 @@ impl gpui_kit::Render for ReactionTip {
     }
 }
 
-const MARK_OPEN: char = '\u{E000}';
-const MARK_CLOSE: char = '\u{E001}';
+// Characters every interface font has. For one the font lacks, such as a
+// private-use character, the text system tries each installed font in turn,
+// and as the marker's text differs from row to row it would do that again
+// for every row that scrolls into view.
+const MARK_OPEN: char = '\u{A4}';
+const MARK_CLOSE: char = '\u{A6}';
 
 /// An invisible selectable marker at the top (`end` false) or bottom of a
 /// copy group. A selection that reaches past it takes its text, which
@@ -961,7 +965,44 @@ pub fn selection_group(
 /// Whether a selection's text crosses a copy group's edge.
 #[doc(hidden)]
 pub fn has_copy_groups(text: &str) -> bool {
-    text.contains(MARK_OPEN)
+    next_marker(text).is_some()
+}
+
+/// The first copy-group marker in `text`: where it starts and ends, whether
+/// it ends a group, and its prefix. A marker character that starts no
+/// well-formed marker is the reader's own text.
+fn next_marker(text: &str) -> Option<(std::ops::Range<usize>, bool, String)> {
+    let mut from = 0;
+    while let Some(found) = text[from..].find(MARK_OPEN) {
+        let open = from + found;
+        let after = &text[open + MARK_OPEN.len_utf8()..];
+        let kind = after.chars().next();
+        let hex: &str = after
+            .get(1..)
+            .map(|rest| {
+                let len = rest
+                    .find(|c: char| !matches!(c, '0'..='9' | 'a'..='f'))
+                    .unwrap_or(rest.len());
+                &rest[..len]
+            })
+            .unwrap_or_default();
+        let closed = after
+            .get(1 + hex.len()..)
+            .is_some_and(|rest| rest.starts_with(MARK_CLOSE));
+        if matches!(kind, Some('S' | 'E')) && hex.len().is_multiple_of(2) && closed {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .filter_map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
+                .collect();
+            let end = open + MARK_OPEN.len_utf8() + 1 + hex.len() + MARK_CLOSE.len_utf8();
+            return Some((
+                open..end,
+                kind == Some('E'),
+                String::from_utf8_lossy(&bytes).into_owned(),
+            ));
+        }
+        from = open + MARK_OPEN.len_utf8();
+    }
+    None
 }
 
 /// Turns the copy-group markers in a selection's text into prefixes: when
@@ -969,42 +1010,25 @@ pub fn has_copy_groups(text: &str) -> bool {
 /// line that starts with its prefix; otherwise the markers are dropped.
 /// `copy_selection` calls this, so apps only need it for their own copy.
 pub fn apply_copy_prefixes(text: &str) -> String {
-    if !text.contains(MARK_OPEN) {
+    if !has_copy_groups(text) {
         return text.to_string();
     }
-    let decode = |hex: &str| -> String {
-        let bytes: Vec<u8> = (0..hex.len() / 2)
-            .filter_map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
-            .collect();
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
     let mut segments: Vec<(Option<String>, String)> = Vec::new();
     let mut current: Option<String> = None;
     let mut buffer = String::new();
     let mut rest = text;
-    while let Some(open) = rest.find(MARK_OPEN) {
-        buffer.push_str(&rest[..open]);
-        let after = &rest[open + MARK_OPEN.len_utf8()..];
-        let Some(close) = after.find(MARK_CLOSE) else {
-            rest = after;
-            break;
-        };
-        let mark = &after[..close];
-        rest = &after[close + MARK_CLOSE.len_utf8()..];
-        let (kind, hex) = mark.split_at(mark.len().min(1));
-        match kind {
-            // A group starts: what came before belongs to the group already open.
-            "S" => {
-                segments.push((current.take(), std::mem::take(&mut buffer)));
-                current = Some(decode(hex));
-            }
+    while let Some((range, end, prefix)) = next_marker(rest) {
+        buffer.push_str(&rest[..range.start]);
+        rest = &rest[range.end..];
+        if end {
             // A group ends: what came before is its text, even when the
             // selection began inside it, after its start marker.
-            "E" => {
-                segments.push((Some(decode(hex)), std::mem::take(&mut buffer)));
-                current = None;
-            }
-            _ => {}
+            segments.push((Some(prefix), std::mem::take(&mut buffer)));
+            current = None;
+        } else {
+            // A group starts: what came before belongs to the group already open.
+            segments.push((current.take(), std::mem::take(&mut buffer)));
+            current = Some(prefix);
         }
     }
     buffer.push_str(rest);
@@ -1288,6 +1312,16 @@ mod tests {
         let text = format!("{}\nhello", mark('S', "Ada: "));
         assert_eq!(apply_copy_prefixes(&text), "hello");
         assert_eq!(apply_copy_prefixes("plain"), "plain");
+        // The marker characters in the reader's own text stay as they are.
+        for own in [
+            "5 \u{A4} each \u{A6} ",
+            "\u{A4}S41",
+            "\u{A4}Sxy\u{A6}",
+            "\u{A4}S4\u{A6}",
+        ] {
+            assert!(!has_copy_groups(own), "{own:?}");
+            assert_eq!(apply_copy_prefixes(own), own);
+        }
     }
     use gpui_kit::{Context, Pixels, Render, TestAppContext, VisualTestContext};
 
