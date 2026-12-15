@@ -3,7 +3,7 @@
 use gpui_icons::{LucideIcon, lucide};
 use gpui_kit::base::ScrollbarHandle;
 use gpui_kit::component::message_scroller::MessageScroller;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use gpui_kit::{
     App, Bounds, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
@@ -152,21 +152,32 @@ impl MessageList {
 /// Where a scrollbar drag asked the transcript to go, applied on the next render.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ScrollTarget {
-    Item(usize),
+    Offset(ListOffset),
     End,
 }
 
 #[derive(Default)]
 struct ScrollbarModel {
     viewport: Bounds<Pixels>,
-    /// Row heights measured so far, by index. Prepends shift the indices, which
-    /// only matters for the average, so the map is not rekeyed.
-    heights: HashMap<usize, Pixels>,
+    /// Row heights measured so far, by index. Prepends shift the indices, so
+    /// after one a measured height may stand for a neighbouring row until the
+    /// rows are measured again; the map is not rekeyed.
+    heights: BTreeMap<usize, Pixels>,
     height_sum: Pixels,
+    /// The list's padding above the first row and below the last.
+    inset: Pixels,
     count: usize,
     top: ListOffset,
     at_end: bool,
     dragging: bool,
+    /// The content height when the drag started. Rows measured during the
+    /// drag change the estimate, which would move the thumb away from the
+    /// pointer and change how far each pixel of the track scrolls.
+    drag_height: Option<Pixels>,
+    /// Where the drag last took the transcript, and the thumb then. Each move
+    /// of the thumb moves the content from there by as far, so a row measured
+    /// during the drag at other than the estimate moves neither.
+    drag_at: Option<(ListOffset, Pixels)>,
     requested: Option<Pixels>,
     pending: Option<ScrollTarget>,
 }
@@ -176,11 +187,26 @@ impl ScrollbarModel {
         (!self.heights.is_empty()).then(|| self.height_sum / self.heights.len() as f32)
     }
 
+    /// The estimated height of rows `0..end`: measured rows at their height,
+    /// the others at the average.
+    fn height_before(&self, end: usize, average: Pixels) -> Pixels {
+        let (measured, sum) = self
+            .heights
+            .range(..end)
+            .fold((0, px(0.)), |(count, sum), (_, height)| {
+                (count + 1, sum + *height)
+            });
+        sum + average * (end - measured) as f32
+    }
+
     fn content_height(&self) -> Pixels {
+        if let Some(height) = self.drag_height {
+            return height;
+        }
         match self.average_row_height() {
-            Some(average) if self.count > 0 => {
-                (average * self.count as f32).max(self.viewport.size.height)
-            }
+            Some(average) if self.count > 0 => (self.height_before(self.count, average)
+                + self.inset * 2.)
+                .max(self.viewport.size.height),
             _ => self.viewport.size.height,
         }
     }
@@ -189,30 +215,110 @@ impl ScrollbarModel {
         (self.content_height() - self.viewport.size.height).max(px(0.))
     }
 
-    /// Scrolled distance from the top, estimated from the row under the viewport's top edge.
+    /// Scrolled distance from the top: where a drag put the thumb, or else
+    /// [`Self::position`].
     fn scrolled(&self) -> Pixels {
-        if let Some(requested) = self.requested.filter(|_| self.dragging) {
-            return requested;
+        match self.requested.filter(|_| self.dragging) {
+            Some(requested) => requested,
+            None => self.position(),
         }
+    }
+
+    /// Scrolled distance from the top, estimated from the row under the
+    /// viewport's top edge.
+    fn position(&self) -> Pixels {
         if self.at_end {
             return self.max_offset();
         }
         let Some(average) = self.average_row_height() else {
             return px(0.);
         };
-        (average * self.top.item_ix as f32 + self.top.offset_in_item)
+        (self.inset + self.height_before(self.top.item_ix, average) + self.top.offset_in_item)
             .clamp(px(0.), self.max_offset())
     }
 
+    /// The row `scrolled` pixels down the estimated content, and how far into
+    /// it: exact through measured rows, at the average through the others.
+    fn offset_at(&self, scrolled: Pixels, average: Pixels) -> ListOffset {
+        let last = self.count.saturating_sub(1);
+        let mut top = px(0.);
+        let mut next = 0;
+        for (&index, &height) in self.heights.range(..self.count) {
+            let gap = average * (index - next) as f32;
+            if scrolled < top + gap {
+                break;
+            }
+            top += gap;
+            if scrolled < top + height {
+                return ListOffset {
+                    item_ix: index,
+                    offset_in_item: scrolled - top,
+                };
+            }
+            top += height;
+            next = index + 1;
+        }
+        let rows = ((scrolled - top) / average).max(0.).floor() as usize;
+        let item_ix = (next + rows).min(last);
+        ListOffset {
+            item_ix,
+            offset_in_item: (scrolled - top - average * (item_ix - next) as f32).max(px(0.)),
+        }
+    }
+
+    /// `from` moved by `distance` pixels: exact through measured rows, at
+    /// the average through the others.
+    fn moved(&self, from: ListOffset, distance: Pixels, average: Pixels) -> ListOffset {
+        let last = self.count.saturating_sub(1);
+        let mut item_ix = from.item_ix.min(last);
+        let mut into = from.offset_in_item + distance;
+        while into < px(0.) && item_ix > 0 {
+            item_ix -= 1;
+            into += self.row_height(item_ix, average);
+        }
+        while item_ix < last && into >= self.row_height(item_ix, average) {
+            into -= self.row_height(item_ix, average);
+            item_ix += 1;
+        }
+        ListOffset {
+            item_ix,
+            offset_in_item: into.max(px(0.)),
+        }
+    }
+
+    /// Row `index`'s measured height, or `average` for a row not measured.
+    fn row_height(&self, index: usize, average: Pixels) -> Pixels {
+        self.heights.get(&index).copied().unwrap_or(average)
+    }
+
+    /// Asks for the position `scrolled` pixels down the estimated content. A
+    /// drag moves the content as far as the thumb, pixel for pixel through
+    /// measured rows, rather than to the row at that fraction of the
+    /// estimate; a click on the track goes to that fraction.
     fn request(&mut self, scrolled: Pixels) {
         let max = self.max_offset();
         let scrolled = scrolled.clamp(px(0.), max);
         self.requested = Some(scrolled);
         self.pending = Some(match self.average_row_height() {
-            Some(average) if scrolled < max - px(0.5) && average > px(0.) => ScrollTarget::Item(
-                ((scrolled / average).floor() as usize).min(self.count.saturating_sub(1)),
-            ),
-            _ => ScrollTarget::End,
+            Some(average) if scrolled < max - px(0.5) && average > px(0.) && self.count > 0 => {
+                let from = self.drag_at.unwrap_or_else(|| (self.top, self.position()));
+                let target = match from {
+                    (from, thumb)
+                        if self.dragging && from.item_ix < self.count && scrolled > px(0.) =>
+                    {
+                        self.moved(from, scrolled - thumb, average)
+                    }
+                    _ => self.offset_at((scrolled - self.inset).max(px(0.)), average),
+                };
+                if self.dragging {
+                    self.drag_at = Some((target, scrolled));
+                }
+                ScrollTarget::Offset(target)
+            }
+            _ => {
+                self.drag_at = None;
+                ScrollTarget::End
+            }
         });
     }
 }
@@ -223,10 +329,11 @@ impl ScrollbarModel {
 /// fed by it describes only the rows the reader has passed: the thumb jumps
 /// as rows are measured and resets when a width change drops the cache. This
 /// handle instead measures every row the transcript lays out, estimates the
-/// content height as `row count × average row height`, and places the thumb
-/// from the row under the viewport's top edge. Dragging the thumb scrolls to
-/// the row at that fraction of the transcript; dragging to the bottom resumes
-/// following the tail.
+/// content height from the measured rows and the average for the others, and
+/// places the thumb from the row under the viewport's top edge and how far
+/// into it the transcript is scrolled. Dragging the thumb scrolls the content
+/// with the pointer, pixel for pixel through measured rows; dragging to the
+/// bottom resumes following the tail.
 #[derive(Clone, Default)]
 pub struct MessageListScrollbar(Rc<RefCell<ScrollbarModel>>);
 
@@ -259,8 +366,9 @@ impl MessageListScrollbar {
         model.height_sum += height;
     }
 
-    fn capture(&self, viewport: Bounds<Pixels>, state: &MessageListState) {
+    fn capture(&self, viewport: Bounds<Pixels>, inset: Pixels, state: &MessageListState) {
         let mut model = self.0.borrow_mut();
+        model.inset = inset;
         if model.viewport.size.width != viewport.size.width {
             // Rows reflow at a new width; measure them again.
             model.heights.clear();
@@ -301,12 +409,17 @@ impl ScrollbarHandle for MessageListScrollbar {
     }
 
     fn start_drag(&self) {
-        self.0.borrow_mut().dragging = true;
+        let mut model = self.0.borrow_mut();
+        model.drag_height = Some(model.content_height());
+        model.drag_at = None;
+        model.dragging = true;
     }
 
     fn end_drag(&self) {
         let mut model = self.0.borrow_mut();
         model.dragging = false;
+        model.drag_height = None;
+        model.drag_at = None;
         model.requested = None;
     }
 }
@@ -355,8 +468,8 @@ impl RenderOnce for MessageList {
         // A thumb drag lands here, before the list lays out this frame.
         if let Some(target) = scrollbar.take_pending() {
             self.state.update(cx, |state, cx| match target {
-                ScrollTarget::Item(index) => {
-                    state.scroll_to_item(index, cx);
+                ScrollTarget::Offset(offset) => {
+                    state.scroll_to_offset(offset, cx);
                 }
                 ScrollTarget::End => state.scroll_to_end(cx),
             });
@@ -366,7 +479,8 @@ impl RenderOnce for MessageList {
         let measure = scrollbar.clone();
         // Rows own their spacing and gutters, so the Kit row wrapper adds none.
         let row_style = StyleRefinement::default().px_0().pb_0();
-        let list_style = StyleRefinement::default().py(theme.space(2.));
+        let inset = theme.space(2.);
+        let list_style = StyleRefinement::default().py(inset);
         let scroller = MessageScroller::new(
             self.id.clone(),
             self.state.clone(),
@@ -394,7 +508,7 @@ impl RenderOnce for MessageList {
             .child(scroller)
             .on_children_prepainted(move |bounds, _, cx| {
                 if let Some(bounds) = bounds.first() {
-                    capture.capture(*bounds, capture_state.read(cx));
+                    capture.capture(*bounds, inset, capture_state.read(cx));
                 }
             });
         let label: SharedString = match self.unseen {
@@ -605,6 +719,82 @@ mod tests {
         draw(cx);
         assert!(cx.update(|_, cx| view.read(cx).state.read(cx).is_following_tail()));
         assert_eq!(scrollbar.scrolled(), scrollbar.content_height() - viewport);
+    }
+
+    struct Mixed {
+        state: Entity<MessageListState>,
+        scrollbar: MessageListScrollbar,
+    }
+    impl Render for Mixed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).h(px(400.)).child(
+                MessageList::new("mixed", &self.state, |index, _, _| {
+                    div()
+                        .h(px(mixed_height(index)))
+                        .child(format!("Row {index}"))
+                })
+                .scrollbar_handle(&self.scrollbar),
+            )
+        }
+    }
+
+    /// Short rows in the first half, tall ones in the second, so the average
+    /// changes as the reader moves from one to the other.
+    fn mixed_height(index: usize) -> f32 {
+        if index < ROWS / 2 {
+            ROW_HEIGHT
+        } else {
+            ROW_HEIGHT * 3.
+        }
+    }
+
+    /// The transcript's distance from its top in pixels, from its own rows.
+    fn content_top(cx: &mut gpui_kit::VisualTestContext, view: &Entity<Mixed>) -> f32 {
+        let top = cx.update(|_, cx| view.read(cx).state.read(cx).logical_scroll_top());
+        (0..top.item_ix).map(mixed_height).sum::<f32>() + f32::from(top.offset_in_item)
+    }
+
+    /// Dragging the thumb a few pixels scrolls the content a few pixels, in
+    /// short rows and tall ones alike, rather than a whole row at a time.
+    #[gpui_kit::test]
+    fn dragging_the_thumb_scrolls_by_pixels_not_rows(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let scrollbar = MessageListScrollbar::new();
+        let handle = scrollbar.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Mixed {
+            state: cx.new(|cx| MessageListState::new(ROWS, cx)),
+            scrollbar: handle,
+        });
+        draw(cx);
+        draw(cx);
+        let track = scrollbar.content_height();
+        scrollbar.start_drag();
+        let mut grabbed = scrolled_px(&scrollbar);
+        // Up through the tall rows into the short ones, a few pixels at a time.
+        let mut before = content_top(cx, &view);
+        let mut moved = Vec::new();
+        for _ in 0..400 {
+            grabbed -= px(7.);
+            scrollbar.set_offset(point(px(0.), -grabbed));
+            draw(cx);
+            let now = content_top(cx, &view);
+            moved.push(before - now);
+            before = now;
+        }
+        // The estimate held still while rows were measured under the drag.
+        assert_eq!(track, scrollbar.content_height());
+        scrollbar.end_drag();
+        // Through rows already measured, the content moves with the pointer.
+        assert_eq!(moved[..5], [7.; 5]);
+        assert!(
+            moved.iter().all(|step| *step >= 0.),
+            "the content moved against the pointer: {moved:?}"
+        );
+        // No step is a jump to the next row: each is the pointer's move
+        // scaled to the row it is in, never more than a tall row's share.
+        let largest = moved.iter().copied().fold(0., f32::max);
+        assert!(largest < ROW_HEIGHT, "largest step {largest}px");
+        assert!(moved.iter().filter(|step| **step > 0.).count() > 350);
     }
 
     struct Detached {

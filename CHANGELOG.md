@@ -4,6 +4,12 @@ Notable changes to gpuicn. Detailed notes for each release are in
 [docs/releases](docs/releases/). Installed source never updates itself; run
 `gpuicn diff` after upgrading to see what a release changes in your copy.
 
+## Unreleased
+
+### Fixed
+
+- Message List: dragging the scrollbar thumb scrolls the transcript by pixels, as far as the thumb moves, instead of jumping a whole message at a time and sometimes back. A click on the track still goes to that point of the transcript.
+
 ## 0.15.0
 
 ### Changed
