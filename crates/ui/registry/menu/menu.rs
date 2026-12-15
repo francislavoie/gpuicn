@@ -189,6 +189,7 @@ pub struct MenuState {
     width: Option<Pixels>,
     max_height: Option<Pixels>,
     compact: bool,
+    consume_dismissing_press: bool,
     /// Each open panel's scroll position, root first.
     scroll: Vec<gpui_kit::ScrollHandle>,
     /// A key moved the highlight, so the next render scrolls it into view.
@@ -249,6 +250,7 @@ impl MenuState {
             width: None,
             max_height: None,
             compact: false,
+            consume_dismissing_press: false,
             scroll: Vec::new(),
             reveal: false,
         }
@@ -264,6 +266,14 @@ impl MenuState {
     fn height_cap(&self, t: &UiTheme) -> Pixels {
         self.max_height
             .unwrap_or_else(|| t.space(MENU_MAX_HEIGHT / 4.))
+    }
+    /// Lets a left press outside the menu only close it, as a native menu
+    /// or a web menu over a backdrop does: nothing under the press sees it,
+    /// so it does not also open or select what it lands on. A right press
+    /// still reaches what is under it, so a context menu can move there.
+    pub fn consume_dismissing_press(mut self) -> Self {
+        self.consume_dismissing_press = true;
+        self
     }
     /// Keeps rows with an icon or a leading slot at the plain row's 32px
     /// and tightens the gap around separators, for long menus such as a
@@ -690,6 +700,9 @@ impl Render for MenuState {
                                 .any(|b| b.contains(&event.position))
                         {
                             this.close(false, window, cx);
+                            if this.consume_dismissing_press && event.button == MouseButton::Left {
+                                cx.stop_propagation();
+                            }
                         }
                     },
                 ));
@@ -1281,6 +1294,63 @@ mod tests {
         );
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("menu-fade-bottom-0").is_some(), "settled");
+    }
+
+    struct Underneath {
+        state: Entity<MenuState>,
+        clicks: Rc<std::cell::Cell<usize>>,
+    }
+    impl Render for Underneath {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("row")
+                        .absolute()
+                        .top(px(300.))
+                        .left(px(0.))
+                        .w(px(600.))
+                        .h(px(40.))
+                        .debug_selector(|| "row".into())
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                )
+                .child(Menu::new(&self.state, "Actions").context_area(div()))
+        }
+    }
+
+    /// With `consume_dismissing_press`, the press that closes a menu does
+    /// nothing else: the row under it is not clicked until a further press.
+    #[gpui_kit::test]
+    fn the_press_that_closes_a_menu_clicks_nothing_under_it(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(super::super::theme::init);
+        let clicks = Rc::new(std::cell::Cell::new(0));
+        let (view, cx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            move |_, cx| Underneath {
+                state: cx.new(|cx| {
+                    MenuState::new([MenuItem::new("copy", "Copy")], cx).consume_dismissing_press()
+                }),
+                clicks,
+            }
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |menu, cx| {
+                menu.open_at(Some(gpui_kit::point(px(500.), px(20.))), window, cx)
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = cx.debug_bounds("row").expect("the row is drawn").center();
+        cx.simulate_click(row, gpui_kit::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(!view.read_with(cx, |view, cx| view.state.read(cx).is_open()));
+        assert_eq!(clicks.get(), 0, "the closing press clicked the row");
+        cx.simulate_click(row, gpui_kit::Modifiers::default());
+        assert_eq!(clicks.get(), 1, "a further press clicks it");
     }
 
     /// A menu taller than its cap scrolls inside it, fades the edge that has

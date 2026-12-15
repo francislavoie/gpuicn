@@ -31,6 +31,9 @@ Notable changes to gpuicn. Detailed notes for each release are in
   scrolls into view.
 - Menu: `MenuState::compact()` keeps rows with an icon at 32px and tightens
   the gap around separators, for long menus such as a chat message's.
+- Menu: `MenuState::consume_dismissing_press()` lets a left press outside
+  the menu only close it, so it does not also click what is under it; a
+  right press still reaches it.
 
 ### Fixed
 
