@@ -14,7 +14,12 @@ use gpui_kit::{
 };
 use std::{rc::Rc, sync::Arc};
 
-const HANDLE: f32 = 8.;
+/// The handle's share of the layout: the 1px line between the panes, as
+/// shadcn's `ResizableHandle` takes.
+const HANDLE: f32 = 1.;
+/// How wide the handle is to the pointer, centered on the line and over the
+/// panes' edges.
+const HIT: f32 = 8.;
 type ResizeHandler = Rc<dyn Fn(&Pixels, &mut Window, &mut App)>;
 
 /// Limits for a pane along the resize axis, in logical pixels.
@@ -210,16 +215,24 @@ impl RenderOnce for Resizable {
             .aria_max_numeric_value(high as f64)
             .aria_numeric_value_step(8.)
             .track_focus(&focus.tab_stop(movable).tab_index(0))
-            .relative()
+            .absolute()
+            .occlude()
             .flex()
-            .flex_shrink_0()
             .items_center()
             .justify_center()
             .when(horizontal, |el| {
-                el.w(px(HANDLE)).h_full().cursor_col_resize()
+                el.top_0()
+                    .left(px(-(HIT - HANDLE) / 2.))
+                    .w(px(HIT))
+                    .h_full()
+                    .cursor_col_resize()
             })
             .when(!horizontal, |el| {
-                el.h(px(HANDLE)).w_full().cursor_row_resize()
+                el.left_0()
+                    .top(px(-(HIT - HANDLE) / 2.))
+                    .h(px(HIT))
+                    .w_full()
+                    .cursor_row_resize()
             })
             .when(!movable, |el| el.cursor_default())
             .hover(|style| style.bg(theme.colors.sidebar_accent))
@@ -269,13 +282,6 @@ impl RenderOnce for Resizable {
                 }
                 cx.stop_propagation();
             })
-            .child(
-                div()
-                    .absolute()
-                    .bg(theme.colors.border)
-                    .when(horizontal, |el| el.w(px(1.)).h_full())
-                    .when(!horizontal, |el| el.h(px(1.)).w_full()),
-            )
             .child(
                 div()
                     .bg(theme.colors.border)
@@ -329,7 +335,18 @@ impl RenderOnce for Resizable {
                     .when(!horizontal, |el| el.h(px(first_size)).w_full())
                     .child(self.first),
             )
-            .child(handle)
+            // The line takes the handle's place in the layout. The handle
+            // paints after both panes, so its hit area stays on top of their
+            // edges.
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .bg(theme.colors.border)
+                    .when(horizontal, |el| el.w(px(HANDLE)).h_full())
+                    .when(!horizontal, |el| el.h(px(HANDLE)).w_full())
+                    .child(gpui_kit::deferred(handle)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -409,14 +426,15 @@ mod tests {
     fn sizes_obey_both_panes_and_small_windows_remain_scrollable() {
         let a = PaneLimits::new(px(160.), px(400.));
         let b = PaneLimits::new(px(240.), px(800.));
-        for width in [0., 200., 408., 700., 2000.] {
+        let least = 160. + 240. + HANDLE;
+        for width in [0., 200., least, 700., 2000.] {
             for desired in [-100., 200., 10000., f32::NAN] {
                 let (first, second, low, high) = geometry(width, desired, a, b);
                 assert!((160. ..=400.).contains(&first));
                 assert!((240. ..=800.).contains(&second));
                 assert!(first >= low && first <= high);
-                if width < 408. {
-                    assert_eq!(first + second + HANDLE, 408.);
+                if width < least {
+                    assert_eq!(first + second + HANDLE, least);
                 }
             }
         }
@@ -513,7 +531,10 @@ mod interaction_tests {
         }
         assert!(!widths.borrow().is_empty());
         assert!(
-            widths.borrow().iter().all(|w| *w == (px(200.), px(492.))),
+            widths
+                .borrow()
+                .iter()
+                .all(|w| *w == (px(200.), px(700. - 200. - HANDLE))),
             "pane widths, frame by frame: {:?}",
             widths.borrow()
         );
@@ -527,9 +548,51 @@ mod interaction_tests {
         draw(&mut cx);
         assert!(!widths.borrow().is_empty());
         assert!(
-            widths.borrow().iter().all(|w| *w == (px(200.), px(692.))),
+            widths
+                .borrow()
+                .iter()
+                .all(|w| *w == (px(200.), px(900. - 200. - HANDLE))),
             "pane widths after the resize, frame by frame: {:?}",
             widths.borrow()
+        );
+    }
+
+    #[test]
+    fn the_handle_is_a_line_with_a_wider_hit_area_over_the_panes() {
+        let dispatcher = gpui_kit::TestDispatcher::new(0);
+        let mut cx = TestAppContext::build(dispatcher.clone(), None);
+        cx.update(|cx| UiTheme::set(cx, UiTheme::neutral_light()));
+        let window = cx.add_window(|_, _| View {
+            size: px(200.),
+            escaped: false,
+        });
+        for _ in 0..2 {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+        let mut visual = VisualTestContext::from_window(window.into(), &cx);
+        // The line is the 1px from 200 to 201; the hit area spreads 3.5px
+        // over each pane's edge.
+        let hit = visual.debug_bounds("resizable-handle").unwrap();
+        assert_eq!(hit.size.width, px(HIT));
+        assert_eq!(hit.left(), px(200. - (HIT - HANDLE) / 2.));
+        // A press over the second pane's edge still drags the divider.
+        let from = point(px(203.), hit.center().y);
+        visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_move(
+            point(from.x + px(40.), from.y),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        visual.simulate_mouse_up(
+            point(from.x + px(40.), from.y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(
+            cx.read_window(&window, |view, cx| view.read(cx).size)
+                .unwrap(),
+            px(240.)
         );
     }
 
