@@ -3,12 +3,12 @@
 use gpui_icons::{LucideIcon, lucide};
 use gpui_kit::base::ScrollbarHandle;
 use gpui_kit::component::message_scroller::MessageScroller;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
     App, Bounds, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     KeyDownEvent, ListOffset, ParentElement as _, Pixels, Point, RenderOnce, SharedString, Size,
-    StyleRefinement, Styled, Window, div, point, prelude::FluentBuilder as _, px, size,
+    StyleRefinement, Styled, Task, Window, div, point, prelude::FluentBuilder as _, px, size,
 };
 
 pub use gpui_kit::component::message_scroller::MessageScrollerState as MessageListState;
@@ -453,6 +453,88 @@ impl Styled for MessageList {
     }
 }
 
+/// How long the transcript must keep still before the row under the
+/// pointer is hovered again: a little more than the gap between a wheel's
+/// notches when it is spun, or between a touchpad's momentum steps, so a
+/// scroll does not flash hover between steps.
+const HOVER_SETTLE: Duration = Duration::from_millis(80);
+
+/// Pauses the hover of the rows (`Message`) while the transcript scrolls,
+/// by whatever moved it (wheel, touchpad, scrollbar, keys), until it has
+/// kept still for [`HOVER_SETTLE`]. A one-shot timer then draws again, so
+/// the row under the pointer is hovered at once, without a pointer move.
+/// Clicks still reach the rows, and moving the pointer ends the pause.
+#[derive(Default)]
+struct HoverSettle {
+    top: Option<(ListOffset, bool)>,
+    /// Where the pointer was when the list last moved.
+    pointer: Option<Point<Pixels>>,
+    settle: Option<Task<()>>,
+}
+
+fn hover_settle(
+    id: &ElementId,
+    state: &Entity<MessageListState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<HoverSettle> {
+    let settle = window.use_keyed_state((id.clone(), "hover-settle"), cx, |_, _| {
+        HoverSettle::default()
+    });
+    let top = {
+        let state = state.read(cx);
+        (state.logical_scroll_top(), !state.is_scrolled_up())
+    };
+    let moved = settle.update(cx, |settle, _| {
+        // Following the newest message as one comes in is not a scroll.
+        let moved = settle
+            .top
+            .is_some_and(|(was, at_end)| was != top.0 && !(at_end && top.1));
+        settle.top = Some(top);
+        moved
+    });
+    if !moved {
+        return settle;
+    }
+    let until = cx.background_executor().now() + HOVER_SETTLE;
+    super::theme::primitives::pause_row_hover(window, until, cx);
+    let pointer = window.mouse_position();
+    settle.update(cx, |settle, cx| {
+        settle.pointer = Some(pointer);
+        settle.settle = Some(cx.spawn(async move |settle, cx| {
+            cx.background_executor().timer(HOVER_SETTLE).await;
+            settle
+                .update(cx, |settle, cx| {
+                    settle.settle = None;
+                    cx.notify();
+                })
+                .ok();
+        }));
+    });
+    settle
+}
+
+/// Ends the hover pause when the pointer moves: the reader is pointing at a
+/// row, not watching the list go by.
+fn resume_hover_on_move(
+    settle: &Entity<HoverSettle>,
+    position: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !super::theme::primitives::row_hover_paused(window, cx)
+        || settle.read(cx).pointer == Some(position)
+    {
+        return;
+    }
+    let now = cx.background_executor().now();
+    super::theme::primitives::pause_row_hover(window, now, cx);
+    settle.update(cx, |settle, cx| {
+        settle.settle = None;
+        cx.notify();
+    });
+}
+
 impl RenderOnce for MessageList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = UiTheme::read(cx).clone();
@@ -474,6 +556,7 @@ impl RenderOnce for MessageList {
                 ScrollTarget::End => state.scroll_to_end(cx),
             });
         }
+        let settle = hover_settle(&self.id, &self.state, window, cx);
         let scrolled_up = self.show_jump || self.state.read(cx).is_scrolled_up();
         let mut renderer = self.renderer;
         let measure = scrollbar.clone();
@@ -526,6 +609,9 @@ impl RenderOnce for MessageList {
         let selectable = self.selectable.clone();
         let root = div()
             .key_context("MessageList")
+            .on_mouse_move(move |event, window, cx| {
+                resume_hover_on_move(&settle, event.position, window, cx)
+            })
             .when_some(self.focus.clone(), |root, focus| {
                 let target = focus.clone();
                 root.track_focus(&focus).on_mouse_down(
@@ -641,6 +727,108 @@ mod tests {
     fn draw(cx: &mut gpui_kit::VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
+    }
+
+    /// Rows with a hover action bar, noting which rows built theirs in the
+    /// last frame.
+    struct Hovered {
+        state: Entity<MessageListState>,
+        bars: Rc<RefCell<Vec<usize>>>,
+    }
+    impl Render for Hovered {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let bars = self.bars.clone();
+            div().w(px(600.)).h(px(400.)).child(MessageList::new(
+                "transcript",
+                &self.state,
+                move |index, _, _| {
+                    let bars = bars.clone();
+                    super::super::message::Message::new(("row", index))
+                        .author("Arya")
+                        .child(format!("Row {index}"))
+                        .actions_with(move |_, _| {
+                            bars.borrow_mut().push(index);
+                            div().size(px(20.)).into_any_element()
+                        })
+                        .into_any_element()
+                },
+            ))
+        }
+    }
+
+    /// While the transcript scrolls, the rows passing under the pointer show
+    /// no hover; once it keeps still, the one under the pointer does, at
+    /// once and without a pointer move.
+    #[gpui_kit::test]
+    fn rows_show_no_hover_while_the_transcript_scrolls(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let bars = Rc::new(RefCell::new(Vec::new()));
+        let noted = bars.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Hovered {
+            state: cx.new(|cx| MessageListState::new(ROWS, cx)),
+            bars: noted,
+        });
+        view.update(cx, |view, cx| {
+            view.state
+                .update(cx, |state, cx| state.scroll_to_item(ROWS / 2, cx));
+        });
+        draw(cx);
+        cx.executor().advance_clock(HOVER_SETTLE);
+        draw(cx);
+        let pointer = point(px(300.), px(200.));
+        cx.simulate_mouse_move(pointer, None, gpui_kit::Modifiers::none());
+        bars.borrow_mut().clear();
+        draw(cx);
+        let before = *bars
+            .borrow()
+            .last()
+            .expect("the row under the pointer shows its bar");
+
+        for _ in 0..5 {
+            cx.simulate_event(gpui_kit::ScrollEvent {
+                position: pointer,
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-30.))),
+                ..Default::default()
+            });
+            bars.borrow_mut().clear();
+            draw(cx);
+            assert!(bars.borrow().is_empty(), "a bar shows mid-scroll");
+            cx.executor().advance_clock(HOVER_SETTLE / 4);
+        }
+        // A wheel notch's gap, not long enough to settle.
+        cx.executor().advance_clock(HOVER_SETTLE / 2);
+        draw(cx);
+        assert!(bars.borrow().is_empty());
+        // Nor does an event that leaves the pointer where it was.
+        cx.simulate_mouse_move(pointer, None, gpui_kit::Modifiers::none());
+        draw(cx);
+        assert!(bars.borrow().is_empty());
+
+        cx.executor().advance_clock(HOVER_SETTLE);
+        draw(cx);
+        let after = *bars.borrow().last().expect("hover is back once still");
+        assert!(
+            after > before,
+            "the row now under the pointer: {after} after {before}"
+        );
+
+        // Moving the pointer during a scroll's pause ends it at once.
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: pointer,
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-30.))),
+            ..Default::default()
+        });
+        bars.borrow_mut().clear();
+        draw(cx);
+        assert!(bars.borrow().is_empty());
+        cx.simulate_mouse_move(
+            pointer + point(px(5.), px(0.)),
+            None,
+            gpui_kit::Modifiers::none(),
+        );
+        bars.borrow_mut().clear();
+        draw(cx);
+        assert!(!bars.borrow().is_empty(), "a pointer move shows hover");
     }
 
     #[test]
