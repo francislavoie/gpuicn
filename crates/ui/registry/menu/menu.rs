@@ -187,12 +187,23 @@ pub struct MenuState {
     typed_at: Option<web_time::Instant>,
     submenu_timer: Option<gpui_kit::Task<()>>,
     width: Option<Pixels>,
+    max_height: Option<Pixels>,
+    compact: bool,
+    /// Each open panel's scroll position, root first.
+    scroll: Vec<gpui_kit::ScrollHandle>,
+    /// A key moved the highlight, so the next render scrolls it into view.
+    reveal: bool,
 }
 
 /// How long the pointer rests on a submenu row before the submenu opens.
 const SUBMENU_HOVER_DELAY: Duration = Duration::from_millis(200);
 /// The gap kept between a menu panel and the window edge.
 const WINDOW_MARGIN: f32 = 8.;
+/// The tallest a menu panel gets by default before it scrolls, so a long
+/// menu does not run the height of a tall window, at the default 4px
+/// spacing unit; it grows with the theme's spacing as the rows do. See
+/// [`MenuState::max_height`].
+pub const MENU_MAX_HEIGHT: f32 = 560.;
 /// The shortest a menu panel gets before it scrolls in a very short window.
 const MIN_PANEL_HEIGHT: f32 = 96.;
 
@@ -236,7 +247,43 @@ impl MenuState {
             typed_at: None,
             submenu_timer: None,
             width: None,
+            max_height: None,
+            compact: false,
+            scroll: Vec::new(),
+            reveal: false,
         }
+    }
+    /// Caps every panel's height, after which it scrolls, with a fade at
+    /// the edge that has more to show. Defaults to [`MENU_MAX_HEIGHT`]; a
+    /// panel never grows past the room in the window either way.
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = Some(height);
+        self
+    }
+    /// The cap on a panel's height, after which it scrolls.
+    fn height_cap(&self, t: &UiTheme) -> Pixels {
+        self.max_height
+            .unwrap_or_else(|| t.space(MENU_MAX_HEIGHT / 4.))
+    }
+    /// Keeps rows with an icon or a leading slot at the plain row's 32px
+    /// and tightens the gap around separators, for long menus such as a
+    /// chat message's. Rows with a description keep their room.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+    /// The height a row of `item` takes, and a separator with its gaps.
+    fn row_height(&self, item: &MenuItem, t: &UiTheme) -> Pixels {
+        if item.separator {
+            gpui_kit::px(1.) + self.separator_gap(t) * 2.
+        } else if item.description.is_some() || (item.rich() && !self.compact) {
+            t.space(9.)
+        } else {
+            t.space(8.)
+        }
+    }
+    fn separator_gap(&self, t: &UiTheme) -> Pixels {
+        t.space(if self.compact { 1. } else { 1.5 })
     }
     /// Gives the root panel a fixed width instead of sizing it to its widest
     /// row. Submenus keep sizing to their content.
@@ -252,6 +299,8 @@ impl MenuState {
     pub fn set_items(&mut self, items: impl IntoIterator<Item = MenuItem>, cx: &mut Context<Self>) {
         self.items = items.into_iter().collect();
         self.path.clear();
+        self.scroll.clear();
+        self.row_bounds.clear();
         self.highlighted = vec![self.items.iter().position(MenuItem::enabled)];
         cx.notify();
     }
@@ -286,6 +335,8 @@ impl MenuState {
         }
         self.open = true;
         self.path.clear();
+        self.scroll.clear();
+        self.row_bounds.clear();
         self.query.clear();
         self.highlighted = vec![self.items.iter().position(MenuItem::enabled)];
         self.focus.focus(window, cx);
@@ -302,6 +353,34 @@ impl MenuState {
                 .focus(window, cx);
         }
         cx.notify();
+    }
+    /// Scrolls the deepest panel so its highlighted row shows in full, from
+    /// where the last frame drew them.
+    fn reveal_highlighted(&self, t: &UiTheme) {
+        let depth = self.path.len();
+        let (Some(index), Some(panel), Some(scroll)) = (
+            self.highlighted.get(depth).copied().flatten(),
+            self.popup_bounds.get(depth),
+            self.scroll.get(depth),
+        ) else {
+            return;
+        };
+        let Some(row) = self.row_bounds.get(depth).and_then(|rows| rows.get(index)) else {
+            return;
+        };
+        // Inside the panel's border and padding.
+        let inset = gpui_kit::px(1.) + t.space(1.);
+        let (top, bottom) = (panel.top() + inset, panel.bottom() - inset);
+        let mut offset = scroll.offset();
+        if row.top() < top {
+            offset.y += top - row.top();
+        } else if row.bottom() > bottom {
+            offset.y -= row.bottom() - bottom;
+        } else {
+            return;
+        }
+        offset.y = offset.y.min(gpui_kit::px(0.)).max(-scroll.max_offset().y);
+        scroll.set_offset(offset);
     }
     #[doc(hidden)]
     pub fn submenu_key(&self, right: bool) -> bool {
@@ -388,6 +467,7 @@ impl MenuState {
         let first = item.children.iter().position(MenuItem::enabled);
         self.path.truncate(depth);
         self.path.push(index);
+        self.scroll.truncate(depth + 1);
         self.highlighted.truncate(depth + 1);
         self.highlighted.push(first);
         cx.notify();
@@ -518,6 +598,7 @@ impl MenuState {
             };
             if let Some(index) = next {
                 self.highlight(depth, index, cx);
+                self.reveal = true;
             }
         }
         cx.stop_propagation();
@@ -554,10 +635,14 @@ impl Render for MenuState {
         self.row_bounds.resize_with(self.path.len() + 1, Vec::new);
         self.popup_bounds
             .resize(self.path.len() + 1, Default::default());
+        self.scroll
+            .resize_with(self.path.len() + 1, gpui_kit::ScrollHandle::new);
+        if std::mem::take(&mut self.reveal) {
+            self.reveal_highlighted(&t);
+        }
         for depth in 0..=self.path.len() {
             let items = self.level(depth).to_vec();
             self.row_bounds[depth].resize(items.len(), Default::default());
-            let entity = cx.entity();
             let popup_id = if depth == 0 {
                 ElementId::from(("menu-popup", cx.entity_id()))
             } else {
@@ -573,7 +658,15 @@ impl Render for MenuState {
                 self.row_bounds[depth - 1][self.path[depth - 1]]
             };
             let beside = depth > 0 || self.pointer;
-            let mut popup = div()
+            // The rows scroll inside the panel's padding, so a row half
+            // scrolled away never shows in the panel's rounded corners,
+            // which a clip, being square, would leave open.
+            let mut list = div()
+                .id(ElementId::from((popup_id.clone(), "rows")))
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll[depth]);
+            let popup = div()
                 .id(popup_id)
                 .relative()
                 .role(Role::Menu)
@@ -581,13 +674,13 @@ impl Render for MenuState {
                 .when_some(self.width.filter(|_| depth == 0), |popup, width| {
                     popup.w(width)
                 })
-                .max_h(menu_max_height(anchor, viewport, beside, t.space(1.)))
+                .max_h(
+                    menu_max_height(anchor, viewport, beside, t.space(1.)).min(self.height_cap(&t)),
+                )
+                .flex()
+                .flex_col()
                 .debug_selector(move || format!("menu-popup-{depth}"))
-                .overflow_y_scroll()
                 .map(|popup| surface::menu(popup, &t))
-                .on_prepaint(move |bounds, _, cx| {
-                    entity.update(cx, |this, _| this.popup_bounds[depth] = bounds)
-                })
                 .on_mouse_down_out(cx.listener(
                     |this, event: &gpui_kit::MouseDownEvent, window, cx| {
                         if !this.anchor.contains(&event.position)
@@ -602,10 +695,10 @@ impl Render for MenuState {
                 ));
             for (index, item) in items.into_iter().enumerate() {
                 if item.separator {
-                    popup = popup.child(
+                    list = list.child(
                         div()
                             .h(gpui_kit::px(1.))
-                            .my(t.space(1.5))
+                            .my(self.separator_gap(&t))
                             .bg(t.colors.border),
                     );
                     continue;
@@ -631,7 +724,7 @@ impl Render for MenuState {
                     .accessibility_label(item.label.clone())
                     .relative()
                     .w_full()
-                    .min_h(t.space(if item.rich() { 9. } else { 8. }))
+                    .min_h(self.row_height(&item, &t))
                     .mirror_row(t.direction)
                     .justify_start()
                     .gap(t.space(if item.leading.is_some() { 2.5 } else { 2. }))
@@ -766,8 +859,78 @@ impl Render for MenuState {
                             .text_color(t.colors.popover_foreground),
                         )
                     });
-                popup = popup.child(row);
+                list = list.child(row);
             }
+            let popup = popup.child(list);
+            // A fade over the edge that has more to scroll to. The panel
+            // redraws as it scrolls, so these follow without a timer.
+            // How far the rows run past the panel, from where the last
+            // frame laid them out, or, on the first frame, from their known
+            // heights, so a fade is right the moment the menu shows.
+            let offset = -self.scroll[depth].offset().y;
+            let max_height =
+                menu_max_height(anchor, viewport, beside, t.space(1.)).min(self.height_cap(&t));
+            // The panel's border and padding stay put around the rows.
+            let chrome = gpui_kit::px(2.) + t.space(2.);
+            let rows = self.row_bounds[depth]
+                .iter()
+                .zip(self.level(depth))
+                .filter(|(_, item)| !item.separator)
+                .map(|(bounds, _)| bounds);
+            let measured = rows
+                .clone()
+                .next()
+                .zip(rows.clone().next_back())
+                .filter(|(first, last)| {
+                    first.size.height > gpui_kit::px(0.) && last.bottom() > first.top()
+                })
+                .map(|(first, last)| last.bottom() - first.top());
+            let content = measured.unwrap_or_else(|| {
+                self.level(depth)
+                    .iter()
+                    .map(|item| self.row_height(item, &t))
+                    .fold(gpui_kit::px(0.), |sum, height| sum + height)
+            });
+            let max = (content + chrome - max_height).max(gpui_kit::px(0.));
+            let edge = gpui_kit::px(1.);
+            let fade = |top: bool| {
+                let color = t.colors.popover;
+                div()
+                    .absolute()
+                    .left(edge)
+                    .right(edge)
+                    // A row and a little more, so it shows on a row even when
+                    // the panel ends between two.
+                    .h(t.space(10.))
+                    .debug_selector(move || {
+                        format!("menu-fade-{}-{depth}", if top { "top" } else { "bottom" })
+                    })
+                    .map(|fade| {
+                        if top {
+                            fade.top(edge).rounded_t(t.radius.lg)
+                        } else {
+                            fade.bottom(edge).rounded_b(t.radius.lg)
+                        }
+                    })
+                    .bg(gpui_kit::linear_gradient(
+                        if top { 180. } else { 0. },
+                        gpui_kit::linear_color_stop(color, 0.),
+                        gpui_kit::linear_color_stop(color.opacity(0.), 1.),
+                    ))
+            };
+            let entity = cx.entity();
+            // Measured outside the scrolling panel, whose own bounds move
+            // with what it scrolls.
+            let popup = div()
+                .relative()
+                .on_prepaint(move |bounds, _, cx| {
+                    entity.update(cx, |this, _| this.popup_bounds[depth] = bounds)
+                })
+                .child(popup)
+                .when(offset > gpui_kit::px(0.5), |panel| panel.child(fade(true)))
+                .when(max - offset > gpui_kit::px(0.5), |panel| {
+                    panel.child(fade(false))
+                });
             root = root.child(
                 gpui_kit::deferred(
                     Positioner::side(anchor)
@@ -990,6 +1153,178 @@ mod tests {
         let popup = cx.debug_bounds("menu-popup-0").expect("the menu is open");
         // Twelve 32px rows plus padding: taller than the old 288px cap.
         assert!(popup.size.height > px(12. * 32.), "{popup:?}");
+    }
+
+    struct BottomMenu {
+        state: Entity<MenuState>,
+    }
+    impl Render for BottomMenu {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .p(px(16.))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(Menu::new(&self.state, "Channel menu"))
+        }
+    }
+
+    /// A menu whose trigger sits low in the window opens above it, where
+    /// there is room, instead of scrolling in the little room below.
+    #[gpui_kit::test]
+    fn a_menu_near_the_bottom_opens_above_its_trigger(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        cx.update(super::super::theme::init);
+        let (view, cx) = cx.add_window_view(|_, cx| BottomMenu {
+            state: cx.new(|cx| {
+                MenuState::new(
+                    (0..10).map(|i| MenuItem::new(("item", i as u64), format!("Action {i}"))),
+                    cx,
+                )
+            }),
+        });
+        cx.simulate_resize(size(px(800.), px(700.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let trigger = cx.update(|window, _| window.find_by_label("Channel menu").bounds());
+        cx.update(|window, cx| {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |menu, cx| menu.open(window, cx));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let popup = cx.debug_bounds("menu-popup-0").expect("the menu is open");
+        assert!(
+            popup.bottom() <= trigger.top(),
+            "{popup:?} above {trigger:?}"
+        );
+        assert!(cx.debug_bounds("menu-fade-bottom-0").is_none(), "it fits");
+    }
+
+    /// A compact menu keeps rows with icons at 32px, and an overflowing
+    /// menu shows its fade from the first frame it is drawn.
+    #[gpui_kit::test]
+    fn a_compact_menu_is_dense_and_fades_from_its_first_frame(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        cx.update(super::super::theme::init);
+        let (view, cx) = cx.add_window_view(|_, cx| LongMenu {
+            state: cx.new(|cx| {
+                MenuState::new(
+                    (0..40).map(|i| {
+                        MenuItem::new(("item", i as u64), format!("Action {i}"))
+                            .icon(LucideIcon::Copy)
+                    }),
+                    cx,
+                )
+                .compact()
+            }),
+        });
+        cx.simulate_resize(size(px(800.), px(1000.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |menu, cx| menu.open(window, cx));
+        });
+        // One frame only.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("menu-fade-bottom-0").is_some());
+        assert!(cx.debug_bounds("menu-fade-top-0").is_none());
+        let row = cx.update(|window, _| window.find_by_label("Action 0").bounds());
+        assert_eq!(row.size.height, px(32.));
+    }
+
+    /// A server menu as an application builds it: a header row with a
+    /// picture and a description, then actions with icons, rebuilt while it
+    /// is open. Where it overflows a short window, its fade shows.
+    #[gpui_kit::test]
+    fn a_rebuilt_menu_keeps_its_fade(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(super::super::theme::init);
+        let items = || {
+            std::iter::once(
+                MenuItem::new("server", "Server")
+                    .leading(|_, _| div().size(px(28.)).into_any_element())
+                    .description("chat.example.com")
+                    .radio(true),
+            )
+            .chain(std::iter::once(MenuItem::separator()))
+            .chain((0..13).map(|i| {
+                MenuItem::new(("item", i as u64), format!("Action {i}")).icon(LucideIcon::Copy)
+            }))
+            .collect::<Vec<_>>()
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| LongMenu {
+            state: cx.new(|cx| MenuState::new(items(), cx).compact()),
+        });
+        cx.simulate_resize(size(px(800.), px(400.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |menu, cx| menu.open(window, cx));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("menu-fade-bottom-0").is_some(),
+            "first frame"
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("menu-fade-bottom-0").is_some(),
+            "second frame"
+        );
+        cx.update(|_, cx| {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |menu, cx| menu.set_items(items(), cx));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("menu-fade-bottom-0").is_some(),
+            "after a rebuild"
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("menu-fade-bottom-0").is_some(), "settled");
+    }
+
+    /// A menu taller than its cap scrolls inside it, fades the edge that has
+    /// more to show, and keeps the row picked with the keyboard in view.
+    #[gpui_kit::test]
+    fn a_very_long_menu_scrolls_within_its_cap(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        cx.update(super::super::theme::init);
+        let (view, cx) = cx.add_window_view(|_, cx| LongMenu {
+            state: cx.new(|cx| {
+                MenuState::new(
+                    (0..40).map(|i| MenuItem::new(("item", i as u64), format!("Action {i}"))),
+                    cx,
+                )
+            }),
+        });
+        cx.simulate_resize(size(px(800.), px(1000.)));
+        let draw = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        cx.update(|window, cx| {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |menu, cx| menu.open(window, cx));
+        });
+        draw(cx);
+        let popup = cx.debug_bounds("menu-popup-0").expect("the menu is open");
+        assert!(popup.size.height <= px(MENU_MAX_HEIGHT), "{popup:?}");
+        assert!(cx.debug_bounds("menu-fade-top-0").is_none());
+        assert!(cx.debug_bounds("menu-fade-bottom-0").is_some());
+        cx.simulate_keystrokes("end");
+        draw(cx);
+        let last = cx.update(|window, _| window.find_by_label("Action 39").bounds());
+        assert!(
+            last.bottom() <= popup.bottom() && last.top() >= popup.top(),
+            "{last:?} in {popup:?}"
+        );
+        assert!(cx.debug_bounds("menu-fade-top-0").is_some());
+        assert!(cx.debug_bounds("menu-fade-bottom-0").is_none());
+        cx.simulate_keystrokes("home");
+        draw(cx);
+        assert!(cx.debug_bounds("menu-fade-top-0").is_none());
+        assert!(cx.debug_bounds("menu-fade-bottom-0").is_some());
     }
 
     #[gpui_kit::test]

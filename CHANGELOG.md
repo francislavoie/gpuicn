@@ -23,6 +23,14 @@ Notable changes to gpuicn. Detailed notes for each release are in
   (`message::emoji_tooltip`). An emoji drawn as its alt text, such as
   `![🎉](emoji:tada)`, is named too. Off by default.
 - Title Bar: `press::claim_drag(element)`, `press::claim_drag_now(cx)` and `press::drag_claimed(cx)` in `theme::primitives`, for a claimed control that drags by hand inside a window drag area, so its press never moves the window. Also `WINDOW_DRAG_THRESHOLD`.
+- Menu: a panel is at most `MENU_MAX_HEIGHT` (560px at the default spacing)
+  tall, or `MenuState::max_height`, and scrolls past it, so a long menu no
+  longer runs the height of a tall window; the cap grows with the theme's
+  spacing. A fade a row tall over the top or bottom edge shows there is more
+  to scroll to, from the first frame, and a row picked with the keyboard
+  scrolls into view.
+- Menu: `MenuState::compact()` keeps rows with an icon at 32px and tightens
+  the gap around separators, for long menus such as a chat message's.
 
 ### Fixed
 
