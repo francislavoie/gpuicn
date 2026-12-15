@@ -170,6 +170,59 @@ fn transcript_renders_rows_and_toggles_reactions(cx: &mut TestAppContext) {
     assert!(toggled.borrow().is_empty());
 }
 
+/// A selection from a message's name to the end of its opening copies only
+/// that, even when the message ends with the same words.
+#[gpui_kit::test]
+fn a_selection_that_stops_on_repeated_words_copies_only_them(cx: &mut TestAppContext) {
+    cx.update(gpuicn::init);
+    cx.update(|cx| {
+        gpuicn::message::set_copy_sources(cx, |key, _| {
+            (key == "post").then(|| gpuicn::message::CopySource {
+                source: "Release notes posted.\n\nAsk here.\n\nRelease notes posted.".into(),
+                text: "Release notes posted.\nAsk here.\nRelease notes posted.".into(),
+            })
+        })
+    });
+    let body = Rc::new(RefCell::new(None));
+    let sink = body.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| MarkdownPost {
+        source: "Release notes posted.\n\nAsk here.\n\nRelease notes posted.",
+        body: sink,
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let frame = body.borrow().expect("the body is drawn");
+    let name = gpui_kit::point(frame.left() + px(2.), frame.top() - px(8.));
+    // Beside the first paragraph, on its line.
+    let first_end = gpui_kit::point(frame.right() - px(3.), frame.top() + px(8.));
+    cx.simulate_mouse_down(
+        name,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    for at in [
+        gpui_kit::point(frame.left() + px(20.), first_end.y),
+        first_end,
+    ] {
+        cx.simulate_mouse_move(
+            at,
+            Some(gpui_kit::MouseButton::Left),
+            gpui_kit::Modifiers::default(),
+        );
+    }
+    cx.simulate_mouse_up(
+        first_end,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(gpuicn::markdown::copy_selection);
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(
+        copied.as_deref(),
+        Some("Arya [10:42]: Release notes posted.")
+    );
+}
+
 struct ClickPost {
     opened: Rc<std::cell::Cell<usize>>,
     body: Rc<RefCell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
@@ -440,11 +493,16 @@ fn transcript_keyboard_selection_and_copy_across_rows(cx: &mut TestAppContext) {
         gpui_kit::MouseButton::Left,
         gpui_kit::Modifiers::default(),
     );
-    cx.simulate_mouse_move(
+    for at in [
+        gpui_kit::point(middle.left() + px(4.), middle.center().y),
         end,
-        Some(gpui_kit::MouseButton::Left),
-        gpui_kit::Modifiers::default(),
-    );
+    ] {
+        cx.simulate_mouse_move(
+            at,
+            Some(gpui_kit::MouseButton::Left),
+            gpui_kit::Modifiers::default(),
+        );
+    }
     cx.simulate_mouse_up(
         end,
         gpui_kit::MouseButton::Left,
@@ -470,6 +528,7 @@ impl Render for MarkdownPost {
                     .author("Arya")
                     .timestamp("10:42 AM")
                     .copy_prefix("Arya [10:42]: ")
+                    .copy_source("post")
                     .child(
                         div()
                             .child(markdown("body", self.source, cx))
@@ -644,6 +703,115 @@ fn double_and_triple_clicks_beside_the_text_select_the_nearest_word_or_line(
             "{case}: a triple click selected {line:?}"
         );
     }
+}
+
+/// A selection of a whole message, from its name to past its end, copies
+/// the source the app gives for it, such as its Markdown as written.
+#[gpui_kit::test]
+fn a_whole_message_copies_its_source(cx: &mut TestAppContext) {
+    cx.update(gpuicn::init);
+    cx.update(|cx| {
+        gpuicn::message::set_copy_sources(cx, |key, _| {
+            (key == "post").then(|| gpuicn::message::CopySource {
+                source: "Run `cargo test`:\n\n```\nlet x = 1;\n```".into(),
+                text: "Run cargo test:\nlet x = 1;".into(),
+            })
+        })
+    });
+    let body = Rc::new(RefCell::new(None));
+    let sink = body.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| MarkdownPost {
+        source: "Run `cargo test`:\n\n```\nlet x = 1;\n```",
+        body: sink,
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let frame = body.borrow().expect("the body is drawn");
+    let name = gpui_kit::point(frame.left() + px(2.), frame.top() - px(8.));
+    let past_end = gpui_kit::point(frame.right() - px(3.), frame.bottom() + px(4.));
+    let copy = |from, to, cx: &mut gpui_kit::VisualTestContext| {
+        cx.simulate_mouse_down(
+            from,
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        for at in [frame.center(), to] {
+            cx.simulate_mouse_move(
+                at,
+                Some(gpui_kit::MouseButton::Left),
+                gpui_kit::Modifiers::default(),
+            );
+        }
+        cx.simulate_mouse_up(
+            to,
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // A press on a name focuses nothing, so copy as Cmd+C would.
+        cx.update(gpuicn::markdown::copy_selection);
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    assert_eq!(
+        copy(name, past_end, cx).as_deref(),
+        Some("Arya [10:42]: Run `cargo test`:\n\n```\nlet x = 1;\n```")
+    );
+    // Part of it: the rendered text.
+    let inside = gpui_kit::point(frame.left() + px(1.), frame.top() + px(4.));
+    let copied = copy(inside, frame.center(), cx).unwrap_or_default();
+    assert!(!copied.contains('`'), "{copied:?}");
+}
+
+/// A selection from a message's name to its last word takes the whole
+/// message, short of the row's end; a message that starts with a block
+/// starts on the line below its prefix.
+#[gpui_kit::test]
+fn a_selection_to_the_last_word_copies_the_whole_message(cx: &mut TestAppContext) {
+    cx.update(gpuicn::init);
+    cx.update(|cx| {
+        gpuicn::message::set_copy_sources(cx, |key, _| {
+            (key == "post").then(|| gpuicn::message::CopySource {
+                source: "- Ship **it**\n- now".into(),
+                text: "Ship it\nnow".into(),
+            })
+        })
+    });
+    let body = Rc::new(RefCell::new(None));
+    let sink = body.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| MarkdownPost {
+        source: "- Ship **it**\n- now",
+        body: sink,
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let frame = body.borrow().expect("the body is drawn");
+    let name = gpui_kit::point(frame.left() + px(2.), frame.top() - px(8.));
+    // Beside "now", on the last line.
+    let last_word = gpui_kit::point(frame.right() - px(3.), frame.bottom() - px(6.));
+    cx.simulate_mouse_down(
+        name,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    for at in [frame.center(), last_word] {
+        cx.simulate_mouse_move(
+            at,
+            Some(gpui_kit::MouseButton::Left),
+            gpui_kit::Modifiers::default(),
+        );
+    }
+    cx.simulate_mouse_up(
+        last_word,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let selected = cx.update(gpui_kit::base::TextSelection::selected_text);
+    assert!(selected.trim_end().ends_with("now"), "{selected:?}");
+    cx.update(gpuicn::markdown::copy_selection);
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(
+        copied.as_deref(),
+        Some("Arya [10:42]:\n- Ship **it**\n- now")
+    );
 }
 
 struct ComposerView {

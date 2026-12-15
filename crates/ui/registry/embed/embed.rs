@@ -1390,6 +1390,12 @@ impl RenderOnce for QuotedMessage {
             .when_some(self.avatar, |avatar, source| avatar.image(source));
         let dir = theme.direction;
         let author = self.author.clone();
+        // A copy takes the quoted message as a Markdown quote under its
+        // author and time.
+        let quote_header = match &self.timestamp {
+            Some(time) => format!("**{author}** [{time}]:"),
+            None => format!("**{author}**:"),
+        };
         let jump_text = locale::text(cx, UiText::Jump);
         let jump_label = locale::text(cx, UiText::JumpToMessageFrom(author.clone()));
         let jump = self.on_jump.map(|handler| {
@@ -1499,11 +1505,14 @@ impl RenderOnce for QuotedMessage {
                 })
         });
 
+        let (quote_start, quote_end) = super::message::quote_markers(&id, &quote_header, &theme);
         let card = card_frame(
             id.clone(),
             locale::text(cx, UiText::QuotedMessageFrom(author.clone())),
             &theme,
         )
+        .relative()
+        .child(quote_start)
         .flex()
         .flex_col()
         .gap(gap)
@@ -1518,7 +1527,8 @@ impl RenderOnce for QuotedMessage {
         .children(
             self.attachments
                 .map(|strip| div().flex().flex_wrap().gap(gap).child(strip)),
-        );
+        )
+        .child(quote_end);
         apply_style(card, &self.style)
     }
 }
