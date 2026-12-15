@@ -170,6 +170,83 @@ fn transcript_renders_rows_and_toggles_reactions(cx: &mut TestAppContext) {
     assert!(toggled.borrow().is_empty());
 }
 
+struct ClickPost {
+    opened: Rc<std::cell::Cell<usize>>,
+    body: Rc<RefCell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+}
+impl Render for ClickPost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::base::ElementExt as _;
+        let (opened, body) = (self.opened.clone(), self.body.clone());
+        selection_root("root").child(
+            div().w(px(600.)).child(
+                Message::new("post")
+                    .author("Arya")
+                    .timestamp("10:42 AM")
+                    .copy_prefix("Arya [10:42]: ")
+                    .on_click(move |_, _, _| opened.set(opened.get() + 1))
+                    .child(
+                        div()
+                            .child(markdown("body", "short words here", cx))
+                            .on_prepaint(move |bounds, _, _| *body.borrow_mut() = Some(bounds)),
+                    ),
+            ),
+        )
+    }
+}
+
+/// A click on a message opens it at once, on its text too; a double click
+/// there still selects a word, and a drag that selects text opens nothing.
+#[gpui_kit::test]
+fn a_click_opens_a_message_and_a_drag_over_its_text_only_selects(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    cx.update(gpuicn::init);
+    let opened = Rc::new(std::cell::Cell::new(0));
+    let body = Rc::new(RefCell::new(None));
+    let (count, sink) = (opened.clone(), body.clone());
+    let (_, cx) = cx.add_window_view(move |_, _| ClickPost {
+        opened: count,
+        body: sink,
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let frame = body.borrow().expect("the body is drawn");
+    let click = |at, clicks: usize, cx: &mut gpui_kit::VisualTestContext| {
+        for count in 1..=clicks {
+            cx.simulate_event(MouseDownEvent {
+                position: at,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: at,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: count,
+            });
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(gpui_kit::base::TextSelection::selected_text)
+    };
+    // "short", at the start of the line.
+    let word = gpui_kit::point(frame.left() + px(8.), frame.center().y);
+    click(word, 1, cx);
+    assert_eq!(opened.get(), 1, "a click on text did not open the message");
+    // The first click of a double click opens it; the second selects.
+    assert_eq!(click(word, 2, cx).trim(), "short");
+    assert_eq!(opened.get(), 2);
+
+    let end = gpui_kit::point(frame.right() - px(3.), frame.center().y);
+    cx.simulate_mouse_down(word, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let selected = cx.update(gpui_kit::base::TextSelection::selected_text);
+    assert!(selected.contains("words here"), "{selected:?}");
+    assert_eq!(opened.get(), 2, "a drag over the text opened the message");
+}
+
 struct Selectable {
     list: Entity<MessageListState>,
     focus: gpui_kit::FocusHandle,
@@ -289,7 +366,34 @@ fn transcript_keyboard_selection_and_copy_across_rows(cx: &mut TestAppContext) {
     assert!(text.contains("Message number 2"), "{text:?}");
     assert!(text.contains("Message number 3"), "{text:?}");
 
-    // Each message is one line that starts with its copy prefix.
+    // Each message whose name the selection took in is one line that
+    // starts with its copy prefix; the first, entered below its name, has
+    // none, as its name is not highlighted.
+    cx.simulate_keystrokes("secondary-c");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(
+        copied.as_deref(),
+        Some("Message number 1\nArya [10:42]: Message number 2\nArya [10:43]: Message number 3")
+    );
+
+    // From the first name, every message gets its prefix.
+    let start = gpui_kit::point(first.left() + px(2.), first.top() - px(8.));
+    cx.simulate_mouse_down(
+        start,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        end,
+        Some(gpui_kit::MouseButton::Left),
+        gpui_kit::Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        end,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_keystrokes("secondary-c");
     let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(
@@ -323,15 +427,14 @@ fn transcript_keyboard_selection_and_copy_across_rows(cx: &mut TestAppContext) {
     let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(copied.as_deref(), Some("Message number 2"));
 
-    // A press on blank space beside a message's text starts no selection,
-    // even when the pointer then crosses text (matty: clicking empty space
-    // in a message highlighted it).
-    let (first, last) = cx.update(|_, cx| {
+    // A press on blank space beside a message's text starts a selection
+    // from the nearest text, as in a browser, once the drag crosses text.
+    let (first, middle, last) = cx.update(|_, cx| {
         let bodies = view.read(cx).bodies.borrow();
-        (bodies[&1], bodies[&3])
+        (bodies[&1], bodies[&2], bodies[&3])
     });
     let start = gpui_kit::point(first.right() - px(2.), first.center().y);
-    let end = gpui_kit::point(last.left() + px(2.), last.center().y);
+    let end = gpui_kit::point(last.left() - px(1.), last.center().y);
     cx.simulate_mouse_down(
         start,
         gpui_kit::MouseButton::Left,
@@ -348,8 +451,199 @@ fn transcript_keyboard_selection_and_copy_across_rows(cx: &mut TestAppContext) {
         gpui_kit::Modifiers::default(),
     );
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    let text = cx.update(gpui_kit::base::TextSelection::selected_text);
-    assert_eq!(text, "", "a press on blank space selected {text:?}");
+    cx.simulate_keystrokes("secondary-c");
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("Arya [10:42]: Message number 2"));
+}
+
+struct MarkdownPost {
+    source: &'static str,
+    body: Rc<RefCell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+}
+impl Render for MarkdownPost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::base::ElementExt as _;
+        let body = self.body.clone();
+        selection_root("root").child(
+            div().w(px(600.)).child(
+                Message::new("post")
+                    .author("Arya")
+                    .timestamp("10:42 AM")
+                    .copy_prefix("Arya [10:42]: ")
+                    .child(
+                        div()
+                            .child(markdown("body", self.source, cx))
+                            .on_prepaint(move |bounds, _, _| *body.borrow_mut() = Some(bounds)),
+                    ),
+            ),
+        )
+    }
+}
+
+/// A drag that starts off the text of a message, on blank space inside its
+/// body, selects from the nearest text, as in a browser.
+#[gpui_kit::test]
+fn a_drag_from_blank_space_in_a_message_selects_from_the_nearest_text(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, Pixels, Point, point};
+    type At = fn(Bounds<Pixels>) -> Point<Pixels>;
+    let cases: [(&str, &'static str, At, At, &str); 5] = [
+        (
+            "a code block's start padding, level with its code",
+            "```\nlet x = 1;\n```",
+            |frame| point(frame.left() + px(3.), frame.center().y),
+            |frame| point(frame.right() - px(3.), frame.center().y),
+            "let x = 1;",
+        ),
+        (
+            "a quote's bar and padding",
+            "> quoted words",
+            |frame| point(frame.left() + px(2.), frame.center().y),
+            |frame| point(frame.right() - px(3.), frame.center().y),
+            "quoted words",
+        ),
+        (
+            "past a line's end, dragged leftwards",
+            "short line",
+            |frame| point(frame.right() - px(3.), frame.center().y),
+            |frame| point(frame.left() + px(1.), frame.center().y),
+            "short line",
+        ),
+        (
+            "the gap between two paragraphs, dragged down",
+            "first words\n\nsecond words",
+            |frame| point(frame.left() + px(1.), frame.center().y),
+            |frame| point(frame.right() - px(3.), frame.bottom() - px(3.)),
+            "second words",
+        ),
+        (
+            "the gap between two paragraphs, dragged up",
+            "first words\n\nsecond words",
+            |frame| point(frame.right() - px(3.), frame.center().y),
+            |frame| point(frame.left() + px(1.), frame.top() + px(3.)),
+            "first words",
+        ),
+    ];
+    cx.update(gpuicn::init);
+    for (case, source, from, to, expected) in cases {
+        let body = Rc::new(RefCell::new(None));
+        let sink = body.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| MarkdownPost { source, body: sink });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let frame = body.borrow().expect("the body is drawn");
+        let (start, end) = (from(frame), to(frame));
+        cx.simulate_mouse_down(
+            start,
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        // On its way the pointer crosses the text at the start of the end's
+        // line, as a real drag does.
+        for at in [point(frame.left() + px(24.), end.y), end] {
+            cx.simulate_mouse_move(
+                at,
+                Some(gpui_kit::MouseButton::Left),
+                gpui_kit::Modifiers::default(),
+            );
+        }
+        cx.simulate_mouse_up(
+            end,
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("secondary-c");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(expected), "{case}");
+    }
+}
+
+/// A double or triple click on blank space in a message's body, wherever
+/// the text cursor shows, selects the nearest word or line, as in a browser.
+#[gpui_kit::test]
+fn double_and_triple_clicks_beside_the_text_select_the_nearest_word_or_line(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{
+        Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, point,
+    };
+    type At = fn(Bounds<Pixels>) -> Point<Pixels>;
+    // What a case is called, its Markdown, where the clicks land, and the
+    // words and lines they may select.
+    type Case = (
+        &'static str,
+        &'static str,
+        At,
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let cases: [Case; 4] = [
+        (
+            "past a line's end",
+            "short words here",
+            |frame| point(frame.right() - px(3.), frame.center().y),
+            &["here"],
+            &["short words here"],
+        ),
+        (
+            "a code block's start padding",
+            "```\nlet x = 1;\n```",
+            |frame| point(frame.left() + px(3.), frame.center().y),
+            &["let"],
+            &["let x = 1;"],
+        ),
+        (
+            "a quote's bar and padding",
+            "> quoted words",
+            |frame| point(frame.left() + px(2.), frame.center().y),
+            &["quoted"],
+            &["quoted words"],
+        ),
+        (
+            "the gap between two paragraphs",
+            "first words\n\nsecond words",
+            |frame| point(frame.left() + px(1.), frame.center().y),
+            &["first", "words", "second"],
+            &["first words", "second words"],
+        ),
+    ];
+    cx.update(gpuicn::init);
+    for (case, source, at, words, lines) in cases {
+        let body = Rc::new(RefCell::new(None));
+        let sink = body.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| MarkdownPost { source, body: sink });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let position = at(body.borrow().expect("the body is drawn"));
+        let click = |count: usize, cx: &mut gpui_kit::VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                position,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                position,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: count,
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(gpui_kit::base::TextSelection::selected_text)
+                .trim()
+                .to_string()
+        };
+        click(1, cx);
+        let word = click(2, cx);
+        assert!(
+            words.contains(&word.as_str()),
+            "{case}: a double click selected {word:?}"
+        );
+        let line = click(3, cx);
+        assert!(
+            lines.contains(&line.as_str()),
+            "{case}: a triple click selected {line:?}"
+        );
+    }
 }
 
 struct ComposerView {

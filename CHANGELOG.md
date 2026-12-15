@@ -6,6 +6,10 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+### Fixed
+
+- Message: a selection across a transcript highlights each message's author name and time, which it used to skip while still copying them, and a copy prefixes only the messages whose start it took in. A press, double click or triple click on blank space in a message's body selects from the nearest text, as in a browser. Headings and table cells show the text cursor over their text.
+
 ## 0.15.5
 
 ### Changed

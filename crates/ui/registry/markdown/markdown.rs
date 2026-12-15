@@ -953,8 +953,9 @@ impl MarkdownBlocks {
                 markdown_with(id, source.clone(), blocks, cx)
             }
         };
-        // The block is selected and copied as a whole.
-        view.selectable(false)
+        // The block is selected and copied as a whole; its text still shows
+        // the text cursor, and its links the pointing hand.
+        view.selectable(false).cursor_text()
     }
 
     fn render_table(
