@@ -419,10 +419,12 @@ struct ResolvedImage {
 ///
 /// The application rewrites its emoji syntax (`:tada:`) into these images
 /// before rendering. Selection and copy keep the alt text, and an emoji the
-/// resolver does not know renders as that text.
+/// resolver does not know renders as that text, so `![🎉](emoji:tada)` draws
+/// a font emoji in its place.
 pub struct CustomEmoji {
     scheme: SharedString,
     resolve: ImageResolver,
+    tooltips: bool,
 }
 
 impl CustomEmoji {
@@ -435,7 +437,18 @@ impl CustomEmoji {
         Self {
             scheme: scheme.into(),
             resolve: Arc::new(resolve),
+            tooltips: false,
         }
+    }
+
+    /// Names each emoji on hover, as a chat client does: the emoji large over
+    /// its `:name:`, in the same tooltip as a reaction chip's
+    /// ([`super::message::emoji_tooltip`]). An emoji drawn as its alt text,
+    /// such as `![🎉](emoji:tada)`, is named too, and drawn at the size of
+    /// the text around it. Off by default.
+    pub fn tooltips(mut self, value: bool) -> Self {
+        self.tooltips = value;
+        self
     }
 }
 
@@ -476,8 +489,8 @@ impl MarkdownPlugin for CustomEmoji {
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let size = UiTheme::read(cx).text(14.) * 1.25;
-        emoji_element(&self.resolve, node, size, window, cx)
+        let text_size = UiTheme::read(cx).text(14.);
+        emoji_element(self, node, text_size, window, cx)
     }
 
     fn render_inline(
@@ -487,30 +500,64 @@ impl MarkdownPlugin for CustomEmoji {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
-        let size = context.font_size() * 1.25;
-        let element = emoji_element(&self.resolve, node, size, window, cx);
+        let element = emoji_element(self, node, context.font_size(), window, cx);
         // Sit the image on the baseline, with the descent below it like text.
         Some(InlineElement::new(element).with_baseline(context.font_size() * 1.05))
     }
 }
 
+/// The emoji in text of `text_size`: an image a little taller than the
+/// text, or its alt text.
 fn emoji_element(
-    resolve: &ImageResolver,
+    plugin: &CustomEmoji,
     node: &MarkdownNode,
-    size: gpui_kit::Pixels,
+    text_size: gpui_kit::Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui_kit::AnyElement {
     let Some(emoji) = node.data::<ResolvedImage>().cloned() else {
         return div().child(node.as_text().to_string()).into_any_element();
     };
-    match resolve(&emoji.key, window, cx) {
+    let image = (plugin.resolve)(&emoji.key, window, cx);
+    if !plugin.tooltips {
+        return match image {
+            Some(source) => super::theme::primitives::image(source)
+                .size(text_size * 1.25)
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => div().child(emoji.alt).into_any_element(),
+        };
+    }
+    let element = match image.clone() {
         Some(source) => super::theme::primitives::image(source)
-            .size(size)
+            .size(text_size * 1.25)
             .object_fit(ObjectFit::Contain)
             .into_any_element(),
-        None => div().child(emoji.alt).into_any_element(),
-    }
+        None => div()
+            .text_size(text_size)
+            .child(emoji.alt.clone())
+            .into_any_element(),
+    };
+    // Keyed by where it is in the source: the same emoji may come twice.
+    let at = node.source_range().map_or(0, |range| range.start);
+    let key = emoji.key;
+    let selector = format!("markdown-emoji-{key}");
+    div()
+        .id(ElementId::Name(
+            format!("{}:{key}:{at}", plugin.scheme).into(),
+        ))
+        .debug_selector(move || selector)
+        .child(element)
+        .anchored_tooltip(move |_, cx| {
+            super::message::emoji_tooltip(
+                emoji.alt.clone(),
+                image.clone(),
+                format!(":{key}:").into(),
+                None,
+                cx,
+            )
+        })
+        .into_any_element()
 }
 
 type PlaceholderFor =
@@ -1356,6 +1403,38 @@ mod image_tests {
         let button = cx.update(|window, _| window.find_by_label("Load image from cdn.example.com"));
         cx.simulate_click(button.bounds().center(), gpui_kit::Modifiers::default());
         assert_eq!(loads.load(Ordering::SeqCst), 1);
+    }
+
+    struct Emoji {
+        tooltips: bool,
+    }
+
+    impl Render for Emoji {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(480.)).child(
+                markdown("emoji", "Ship it ![🎉](emoji:tada) now", cx)
+                    .plugin(CustomEmoji::new("emoji", |_, _, _| None).tooltips(self.tooltips)),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn emoji_tooltips_name_each_emoji_on_hover(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let hover = |tooltips: bool, cx: &mut TestAppContext| {
+            let window = cx.add_window(move |_, _| Emoji { tooltips });
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let emoji = cx.debug_bounds("markdown-emoji-tada")?;
+            cx.simulate_mouse_move(emoji.center(), None, gpui_kit::Modifiers::default());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(550));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("anchored-tooltip")
+        };
+        assert!(hover(false, cx).is_none(), "off by default");
+        assert!(hover(true, cx).is_some(), "a font emoji is named on hover");
     }
 
     struct Snippet;

@@ -9,6 +9,10 @@ Notable changes to gpuicn. Detailed notes for each release are in
 ### Added
 
 - Input, Composer: `Textarea::placeholder_color(color)` and `ComposerState::set_placeholder_color(Some(color))` draw a field's placeholder in its own color instead of the theme's muted foreground, for a hint that should recede further, such as a chat composer's.
+- Markdown: `CustomEmoji::tooltips(true)` names each emoji on hover with the
+  emoji large over its `:name:`, in the same tooltip as a reaction chip's
+  (`message::emoji_tooltip`). An emoji drawn as its alt text, such as
+  `![🎉](emoji:tada)`, is named too. Off by default.
 
 ### Fixed
 
