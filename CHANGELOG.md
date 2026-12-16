@@ -17,6 +17,7 @@ Notable changes to gpuicn. Detailed notes for each release are in
 ### Fixed
 
 - Tooltip: an anchored tooltip hides when the pointer leaves the window straight from its trigger, instead of staying up until the pointer comes back.
+- Toggle: a pressed `ToggleVariant::Sidebar` toggle keeps its fill under the pointer, as a selected `SidebarItem` does, so an app's own pressed colors no longer turn into the hover fill with the pressed icon color on it.
 
 ## 0.14.3
 

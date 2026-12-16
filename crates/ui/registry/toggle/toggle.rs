@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::base::Toggle as BaseToggle;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, prelude::FluentBuilder as _,
+    Rgba, SharedString, Styled, Window, prelude::FluentBuilder as _,
 };
 
 use super::theme::{
@@ -107,12 +107,30 @@ impl ParentElement for Toggle {
     }
 }
 
+/// The fill a toggle takes under the pointer, or `None` when hovering it
+/// changes nothing. A pressed sidebar toggle is already in its hover fill, so
+/// it keeps its fill and an app's own pressed colors stay put too, as on a
+/// selected `SidebarItem`.
+fn hover_fill(
+    variant: ToggleVariant,
+    pressed: bool,
+    disabled: bool,
+    theme: &UiTheme,
+) -> Option<Rgba> {
+    if disabled || pressed && variant == ToggleVariant::Sidebar {
+        None
+    } else if variant == ToggleVariant::Sidebar {
+        Some(theme.colors.sidebar_accent)
+    } else {
+        Some(theme.control().hover)
+    }
+}
+
 impl RenderOnce for Toggle {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = UiTheme::read(cx).clone();
         let spacing = theme.spacing.unit;
         let variant = self.variant;
-        let control = theme.control();
         let (height, radius) = match self.size {
             ToggleSize::Sm => (28., theme.radius.md),
             ToggleSize::Default => (32., theme.radius.lg),
@@ -151,14 +169,10 @@ impl RenderOnce for Toggle {
                     colors.sidebar.opacity(0.)
                 })
             })
-            .when(!disabled, |base| {
-                let hover = if variant == ToggleVariant::Sidebar {
-                    theme.colors.sidebar_accent
-                } else {
-                    control.hover
-                };
-                base.hover(move |style| style.bg(hover))
-            });
+            .when_some(
+                hover_fill(variant, pressed, disabled, &theme),
+                |base, fill| base.hover(move |style| style.bg(fill)),
+            );
         let mut toggle = super::theme::apply_style(base, &self.style).children(self.children);
         if let Some(label) = self.aria_label {
             toggle = toggle.accessibility_label(label);
@@ -173,5 +187,33 @@ impl RenderOnce for Toggle {
 impl gpui_kit::Styled for Toggle {
     fn style(&mut self) -> &mut gpui_kit::StyleRefinement {
         &mut self.style
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pressed_sidebar_toggle_keeps_its_fill_under_the_pointer() {
+        let theme = UiTheme::default();
+        let sidebar = ToggleVariant::Sidebar;
+        assert_eq!(hover_fill(sidebar, true, false, &theme), None);
+        assert_eq!(
+            hover_fill(sidebar, false, false, &theme),
+            Some(theme.colors.sidebar_accent)
+        );
+        // The other variants hover pressed or not, and no disabled toggle does.
+        for variant in [ToggleVariant::Default, ToggleVariant::Outline] {
+            for pressed in [false, true] {
+                assert_eq!(
+                    hover_fill(variant, pressed, false, &theme),
+                    Some(theme.control().hover)
+                );
+            }
+        }
+        for variant in [ToggleVariant::Default, ToggleVariant::Outline, sidebar] {
+            assert_eq!(hover_fill(variant, false, true, &theme), None);
+        }
     }
 }
