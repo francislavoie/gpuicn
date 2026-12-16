@@ -4,6 +4,13 @@ Notable changes to gpuicn. Detailed notes for each release are in
 [docs/releases](docs/releases/). Installed source never updates itself; run
 `gpuicn diff` after upgrading to see what a release changes in your copy.
 
+## Unreleased
+
+### Fixed
+
+- Message List: dragging the scrollbar thumb scrolls the transcript by pixels, as far as the thumb moves, instead of jumping a whole message at a time and sometimes back. A click on the track still goes to that point of the transcript. Dragging up through rows not seen yet moves the content one way only, by those rows' real heights, which the scrollbar now reads from the rows the list lays out above and below the viewport. A drag held past the end of the rows, as when the estimate frozen at its start is taller than the rows turned out to be, stops at the last row.
+- Message List, Message: rows under a still pointer no longer flash their hover highlight, action bar and gutter time one after another while the list scrolls. The list pauses row hover in its window while it moves (`theme::primitives::pause_row_hover`), and the row under the pointer shows its hover 80 ms after the list stops, or as soon as the pointer moves. While the scrollbar's thumb or track is held, rows show no hover at all, until it is let go.
+
 ## 0.15.0
 
 ### Changed

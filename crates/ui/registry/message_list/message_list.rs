@@ -3,12 +3,13 @@
 use gpui_icons::{LucideIcon, lucide};
 use gpui_kit::base::ScrollbarHandle;
 use gpui_kit::component::message_scroller::MessageScroller;
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, Bounds, ElementId, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ListOffset, ParentElement as _, Pixels, Point, RenderOnce, SharedString, Size,
-    StyleRefinement, Styled, Window, div, point, prelude::FluentBuilder as _, px, size,
+    AnyElement, App, Bounds, Element, ElementId, Entity, FocusHandle, GlobalElementId,
+    InspectorElementId, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, ListOffset,
+    ParentElement as _, Pixels, Point, RenderOnce, SharedString, Size, StyleRefinement, Styled,
+    Task, Window, div, point, prelude::FluentBuilder as _, px, size,
 };
 
 pub use gpui_kit::component::message_scroller::MessageScrollerState as MessageListState;
@@ -152,23 +153,37 @@ impl MessageList {
 /// Where a scrollbar drag asked the transcript to go, applied on the next render.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ScrollTarget {
-    Item(usize),
+    Offset(ListOffset),
     End,
 }
 
 #[derive(Default)]
 struct ScrollbarModel {
     viewport: Bounds<Pixels>,
-    /// Row heights measured so far, by index. Prepends shift the indices, which
-    /// only matters for the average, so the map is not rekeyed.
-    heights: HashMap<usize, Pixels>,
+    /// Row heights measured so far, by index. Prepends shift the indices, so
+    /// after one a measured height may stand for a neighbouring row until the
+    /// rows are measured again; the map is not rekeyed.
+    heights: BTreeMap<usize, Pixels>,
     height_sum: Pixels,
+    /// The list's padding above the first row and below the last.
+    inset: Pixels,
     count: usize,
     top: ListOffset,
     at_end: bool,
     dragging: bool,
+    /// The content height when the drag started. Rows measured during the
+    /// drag change the estimate, which would move the thumb away from the
+    /// pointer and change how far each pixel of the track scrolls.
+    drag_height: Option<Pixels>,
+    /// Where the drag last took the transcript, and the thumb then. Each move
+    /// of the thumb moves the content from there by as far, so a row measured
+    /// during the drag at other than the estimate moves neither.
+    drag_at: Option<(ListOffset, Pixels)>,
     requested: Option<Pixels>,
     pending: Option<ScrollTarget>,
+    /// The rows laid out this frame, to measure once the list has laid
+    /// them out ([`MeasureRow`]).
+    laid_out: Vec<(usize, LayoutId)>,
 }
 
 impl ScrollbarModel {
@@ -176,11 +191,26 @@ impl ScrollbarModel {
         (!self.heights.is_empty()).then(|| self.height_sum / self.heights.len() as f32)
     }
 
+    /// The estimated height of rows `0..end`: measured rows at their height,
+    /// the others at the average.
+    fn height_before(&self, end: usize, average: Pixels) -> Pixels {
+        let (measured, sum) = self
+            .heights
+            .range(..end)
+            .fold((0, px(0.)), |(count, sum), (_, height)| {
+                (count + 1, sum + *height)
+            });
+        sum + average * (end - measured) as f32
+    }
+
     fn content_height(&self) -> Pixels {
+        if let Some(height) = self.drag_height {
+            return height;
+        }
         match self.average_row_height() {
-            Some(average) if self.count > 0 => {
-                (average * self.count as f32).max(self.viewport.size.height)
-            }
+            Some(average) if self.count > 0 => (self.height_before(self.count, average)
+                + self.inset * 2.)
+                .max(self.viewport.size.height),
             _ => self.viewport.size.height,
         }
     }
@@ -189,30 +219,120 @@ impl ScrollbarModel {
         (self.content_height() - self.viewport.size.height).max(px(0.))
     }
 
-    /// Scrolled distance from the top, estimated from the row under the viewport's top edge.
+    /// Scrolled distance from the top: where a drag put the thumb, or else
+    /// [`Self::position`].
     fn scrolled(&self) -> Pixels {
-        if let Some(requested) = self.requested.filter(|_| self.dragging) {
-            return requested;
+        match self.requested.filter(|_| self.dragging) {
+            Some(requested) => requested,
+            None => self.position(),
         }
+    }
+
+    /// Scrolled distance from the top, estimated from the row under the
+    /// viewport's top edge.
+    fn position(&self) -> Pixels {
         if self.at_end {
             return self.max_offset();
         }
         let Some(average) = self.average_row_height() else {
             return px(0.);
         };
-        (average * self.top.item_ix as f32 + self.top.offset_in_item)
+        (self.inset + self.height_before(self.top.item_ix, average) + self.top.offset_in_item)
             .clamp(px(0.), self.max_offset())
     }
 
+    /// The row `scrolled` pixels down the estimated content, and how far into
+    /// it: exact through measured rows, at the average through the others.
+    fn offset_at(&self, scrolled: Pixels, average: Pixels) -> ListOffset {
+        let last = self.count.saturating_sub(1);
+        let mut top = px(0.);
+        let mut next = 0;
+        for (&index, &height) in self.heights.range(..self.count) {
+            let gap = average * (index - next) as f32;
+            if scrolled < top + gap {
+                break;
+            }
+            top += gap;
+            if scrolled < top + height {
+                return ListOffset {
+                    item_ix: index,
+                    offset_in_item: scrolled - top,
+                };
+            }
+            top += height;
+            next = index + 1;
+        }
+        // Past the last row, as when a drag's frozen estimate is taller than
+        // the rows turned out to be: the end of the last row.
+        if next > last {
+            let height = self.row_height(last, average);
+            return ListOffset {
+                item_ix: last,
+                offset_in_item: height.min(scrolled - (top - height)).max(px(0.)),
+            };
+        }
+        let rows = ((scrolled - top) / average).max(0.).floor() as usize;
+        let item_ix = (next + rows).min(last);
+        ListOffset {
+            item_ix,
+            offset_in_item: (scrolled - top - average * (item_ix - next) as f32).max(px(0.)),
+        }
+    }
+
+    /// `from` moved by `distance` pixels: exact through measured rows, which
+    /// are all the rows the list has laid out (those just above and below
+    /// the viewport too), at the average through the others.
+    fn moved(&self, from: ListOffset, distance: Pixels, average: Pixels) -> ListOffset {
+        let last = self.count.saturating_sub(1);
+        let mut item_ix = from.item_ix.min(last);
+        let mut into = from.offset_in_item + distance;
+        while into < px(0.) && item_ix > 0 {
+            item_ix -= 1;
+            into += self.row_height(item_ix, average);
+        }
+        while item_ix < last && into >= self.row_height(item_ix, average) {
+            into -= self.row_height(item_ix, average);
+            item_ix += 1;
+        }
+        ListOffset {
+            item_ix,
+            offset_in_item: into.max(px(0.)),
+        }
+    }
+
+    /// Row `index`'s measured height, or `average` for a row not measured.
+    fn row_height(&self, index: usize, average: Pixels) -> Pixels {
+        self.heights.get(&index).copied().unwrap_or(average)
+    }
+
+    /// Asks for the position `scrolled` pixels down the estimated content. A
+    /// drag moves the content as far as the thumb, pixel for pixel through
+    /// measured rows, rather than to the row at that fraction of the
+    /// estimate; a click on the track goes to that fraction.
     fn request(&mut self, scrolled: Pixels) {
         let max = self.max_offset();
         let scrolled = scrolled.clamp(px(0.), max);
         self.requested = Some(scrolled);
         self.pending = Some(match self.average_row_height() {
-            Some(average) if scrolled < max - px(0.5) && average > px(0.) => ScrollTarget::Item(
-                ((scrolled / average).floor() as usize).min(self.count.saturating_sub(1)),
-            ),
-            _ => ScrollTarget::End,
+            Some(average) if scrolled < max - px(0.5) && average > px(0.) && self.count > 0 => {
+                let from = self.drag_at.unwrap_or_else(|| (self.top, self.position()));
+                let target = match from {
+                    (from, thumb)
+                        if self.dragging && from.item_ix < self.count && scrolled > px(0.) =>
+                    {
+                        self.moved(from, scrolled - thumb, average)
+                    }
+                    _ => self.offset_at((scrolled - self.inset).max(px(0.)), average),
+                };
+                if self.dragging {
+                    self.drag_at = Some((target, scrolled));
+                }
+                ScrollTarget::Offset(target)
+            }
+            _ => {
+                self.drag_at = None;
+                ScrollTarget::End
+            }
         });
     }
 }
@@ -223,10 +343,11 @@ impl ScrollbarModel {
 /// fed by it describes only the rows the reader has passed: the thumb jumps
 /// as rows are measured and resets when a width change drops the cache. This
 /// handle instead measures every row the transcript lays out, estimates the
-/// content height as `row count × average row height`, and places the thumb
-/// from the row under the viewport's top edge. Dragging the thumb scrolls to
-/// the row at that fraction of the transcript; dragging to the bottom resumes
-/// following the tail.
+/// content height from the measured rows and the average for the others, and
+/// places the thumb from the row under the viewport's top edge and how far
+/// into it the transcript is scrolled. Dragging the thumb scrolls the content
+/// with the pointer, pixel for pixel through measured rows; dragging to the
+/// bottom resumes following the tail.
 #[derive(Clone, Default)]
 pub struct MessageListScrollbar(Rc<RefCell<ScrollbarModel>>);
 
@@ -259,17 +380,41 @@ impl MessageListScrollbar {
         model.height_sum += height;
     }
 
-    fn capture(&self, viewport: Bounds<Pixels>, state: &MessageListState) {
-        let mut model = self.0.borrow_mut();
-        if model.viewport.size.width != viewport.size.width {
-            // Rows reflow at a new width; measure them again.
-            model.heights.clear();
-            model.height_sum = px(0.);
+    fn capture(
+        &self,
+        viewport: Bounds<Pixels>,
+        inset: Pixels,
+        state: &MessageListState,
+        window: &mut Window,
+    ) {
+        let laid_out = {
+            let mut model = self.0.borrow_mut();
+            if model.viewport.size.width != viewport.size.width {
+                // Rows reflow at a new width; measure them again.
+                model.heights.clear();
+                model.height_sum = px(0.);
+            }
+            std::mem::take(&mut model.laid_out)
+        };
+        for (index, layout) in laid_out {
+            let height = window.layout_bounds(layout).size.height;
+            self.measure(index, height);
         }
+        let mut model = self.0.borrow_mut();
+        model.inset = inset;
         model.viewport = viewport;
         model.count = state.item_count();
         model.top = state.logical_scroll_top();
         model.at_end = !state.is_scrolled_up();
+        // A drag goes on from where the list really is, as it laid out the
+        // offset asked for, rather than from the offset asked for.
+        let top = model.top;
+        if model.dragging
+            && top.item_ix < model.count
+            && let Some((at, _)) = model.drag_at.as_mut()
+        {
+            *at = top;
+        }
     }
 
     fn take_pending(&self) -> Option<ScrollTarget> {
@@ -301,12 +446,17 @@ impl ScrollbarHandle for MessageListScrollbar {
     }
 
     fn start_drag(&self) {
-        self.0.borrow_mut().dragging = true;
+        let mut model = self.0.borrow_mut();
+        model.drag_height = Some(model.content_height());
+        model.drag_at = None;
+        model.dragging = true;
     }
 
     fn end_drag(&self) {
         let mut model = self.0.borrow_mut();
         model.dragging = false;
+        model.drag_height = None;
+        model.drag_at = None;
         model.requested = None;
     }
 }
@@ -340,6 +490,180 @@ impl Styled for MessageList {
     }
 }
 
+/// A row of the transcript that notes its layout for the scrollbar. The
+/// list lays out the rows just above and below the viewport to measure them
+/// but never prepaints them, so only their layout tells their height; a drag
+/// that reaches one then moves the content by its real height, not the
+/// average, which moved it too far up into a tall row and back down past a
+/// short one.
+struct MeasureRow {
+    index: usize,
+    scrollbar: MessageListScrollbar,
+    child: AnyElement,
+}
+
+impl Element for MeasureRow {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let layout = self.child.request_layout(window, cx);
+        self.scrollbar
+            .0
+            .borrow_mut()
+            .laid_out
+            .push((self.index, layout));
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+/// How long the transcript must keep still before the row under the
+/// pointer is hovered again: a little more than the gap between a wheel's
+/// notches when it is spun, or between a touchpad's momentum steps, so a
+/// scroll does not flash hover between steps.
+const HOVER_SETTLE: Duration = Duration::from_millis(80);
+
+/// How long a held scrollbar pauses row hover for at most: it is let go
+/// long before, and that ends the pause.
+const HELD_PAUSE: Duration = Duration::from_secs(3600);
+
+/// Pauses the hover of the rows (`Message`) while the transcript scrolls,
+/// by whatever moved it (wheel, touchpad, scrollbar, keys), until it has
+/// kept still for [`HOVER_SETTLE`]. A one-shot timer then draws again, so
+/// the row under the pointer is hovered at once, without a pointer move.
+/// Clicks still reach the rows, and moving the pointer ends the pause. While
+/// the scrollbar's thumb or track is held, rows show no hover at all, until
+/// it is let go.
+#[derive(Default)]
+struct HoverSettle {
+    top: Option<(ListOffset, bool)>,
+    /// The scrollbar's thumb or track is held: rows show no hover until it
+    /// is let go, wherever the pointer passes.
+    held: bool,
+    /// Where the pointer was when the list last moved.
+    pointer: Option<Point<Pixels>>,
+    settle: Option<Task<()>>,
+}
+
+fn hover_settle(
+    id: &ElementId,
+    state: &Entity<MessageListState>,
+    held: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<HoverSettle> {
+    let settle = window.use_keyed_state((id.clone(), "hover-settle"), cx, |_, _| {
+        HoverSettle::default()
+    });
+    let top = {
+        let state = state.read(cx);
+        (state.logical_scroll_top(), !state.is_scrolled_up())
+    };
+    let (moved, released) = settle.update(cx, |settle, _| {
+        // Following the newest message as one comes in is not a scroll.
+        let moved = settle
+            .top
+            .is_some_and(|(was, at_end)| was != top.0 && !(at_end && top.1));
+        settle.top = Some(top);
+        let released = settle.held && !held;
+        settle.held = held;
+        (moved, released)
+    });
+    let now = cx.background_executor().now();
+    if held {
+        // Until let go: the scrollbar draws again when it is.
+        super::theme::primitives::pause_row_hover(window, now + HELD_PAUSE, cx);
+        settle.update(cx, |settle, _| settle.settle = None);
+        return settle;
+    }
+    if released {
+        // Let go: the row under the pointer shows its hover at once.
+        super::theme::primitives::pause_row_hover(window, now, cx);
+        settle.update(cx, |settle, _| settle.settle = None);
+        return settle;
+    }
+    if !moved {
+        return settle;
+    }
+    let until = cx.background_executor().now() + HOVER_SETTLE;
+    super::theme::primitives::pause_row_hover(window, until, cx);
+    let pointer = window.mouse_position();
+    settle.update(cx, |settle, cx| {
+        settle.pointer = Some(pointer);
+        settle.settle = Some(cx.spawn(async move |settle, cx| {
+            cx.background_executor().timer(HOVER_SETTLE).await;
+            settle
+                .update(cx, |settle, cx| {
+                    settle.settle = None;
+                    cx.notify();
+                })
+                .ok();
+        }));
+    });
+    settle
+}
+
+/// Ends the hover pause when the pointer moves: the reader is pointing at a
+/// row, not watching the list go by.
+fn resume_hover_on_move(
+    settle: &Entity<HoverSettle>,
+    position: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !super::theme::primitives::row_hover_paused(window, cx)
+        || settle.read(cx).held
+        || settle.read(cx).pointer == Some(position)
+    {
+        return;
+    }
+    let now = cx.background_executor().now();
+    super::theme::primitives::pause_row_hover(window, now, cx);
+    settle.update(cx, |settle, cx| {
+        settle.settle = None;
+        cx.notify();
+    });
+}
+
 impl RenderOnce for MessageList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = UiTheme::read(cx).clone();
@@ -352,32 +676,35 @@ impl RenderOnce for MessageList {
                 .read(cx)
                 .clone(),
         };
+        scrollbar.0.borrow_mut().laid_out.clear();
         // A thumb drag lands here, before the list lays out this frame.
         if let Some(target) = scrollbar.take_pending() {
             self.state.update(cx, |state, cx| match target {
-                ScrollTarget::Item(index) => {
-                    state.scroll_to_item(index, cx);
+                ScrollTarget::Offset(offset) => {
+                    state.scroll_to_offset(offset, cx);
                 }
                 ScrollTarget::End => state.scroll_to_end(cx),
             });
         }
+        let held = scrollbar.0.borrow().dragging;
+        let settle = hover_settle(&self.id, &self.state, held, window, cx);
         let scrolled_up = self.show_jump || self.state.read(cx).is_scrolled_up();
         let mut renderer = self.renderer;
         let measure = scrollbar.clone();
         // Rows own their spacing and gutters, so the Kit row wrapper adds none.
         let row_style = StyleRefinement::default().px_0().pb_0();
-        let list_style = StyleRefinement::default().py(theme.space(2.));
+        let inset = theme.space(2.);
+        let list_style = StyleRefinement::default().py(inset);
         let scroller = MessageScroller::new(
             self.id.clone(),
             self.state.clone(),
-            move |index, window, cx| {
-                let measure = measure.clone();
-                div()
+            move |index, window, cx| MeasureRow {
+                index,
+                scrollbar: measure.clone(),
+                child: div()
                     .w_full()
-                    .on_children_prepainted(move |bounds, _, _| {
-                        measure.measure(index, bounds.iter().map(|b| b.size.height).sum())
-                    })
                     .child(renderer(index, window, cx))
+                    .into_any_element(),
             },
         )
         .jump_button(false)
@@ -392,9 +719,9 @@ impl RenderOnce for MessageList {
             .size_full()
             .min_h_0()
             .child(scroller)
-            .on_children_prepainted(move |bounds, _, cx| {
+            .on_children_prepainted(move |bounds, window, cx| {
                 if let Some(bounds) = bounds.first() {
-                    capture.capture(*bounds, capture_state.read(cx));
+                    capture.capture(*bounds, inset, capture_state.read(cx), window);
                 }
             });
         let label: SharedString = match self.unseen {
@@ -412,6 +739,9 @@ impl RenderOnce for MessageList {
         let selectable = self.selectable.clone();
         let root = div()
             .key_context("MessageList")
+            .on_mouse_move(move |event, window, cx| {
+                resume_hover_on_move(&settle, event.position, window, cx)
+            })
             .when_some(self.focus.clone(), |root, focus| {
                 let target = focus.clone();
                 root.track_focus(&focus).on_mouse_down(
@@ -529,6 +859,173 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Rows with a hover action bar, noting which rows built theirs in the
+    /// last frame.
+    struct Hovered {
+        state: Entity<MessageListState>,
+        bars: Rc<RefCell<Vec<usize>>>,
+    }
+    impl Render for Hovered {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let bars = self.bars.clone();
+            div().w(px(600.)).h(px(400.)).child(MessageList::new(
+                "transcript",
+                &self.state,
+                move |index, _, _| {
+                    let bars = bars.clone();
+                    super::super::message::Message::new(("row", index))
+                        .author("Arya")
+                        .child(format!("Row {index}"))
+                        .actions_with(move |_, _| {
+                            bars.borrow_mut().push(index);
+                            div().size(px(20.)).into_any_element()
+                        })
+                        .into_any_element()
+                },
+            ))
+        }
+    }
+
+    /// While the transcript scrolls, the rows passing under the pointer show
+    /// no hover; once it keeps still, the one under the pointer does, at
+    /// once and without a pointer move.
+    #[gpui_kit::test]
+    fn rows_show_no_hover_while_the_transcript_scrolls(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let bars = Rc::new(RefCell::new(Vec::new()));
+        let noted = bars.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Hovered {
+            state: cx.new(|cx| MessageListState::new(ROWS, cx)),
+            bars: noted,
+        });
+        view.update(cx, |view, cx| {
+            view.state
+                .update(cx, |state, cx| state.scroll_to_item(ROWS / 2, cx));
+        });
+        draw(cx);
+        cx.executor().advance_clock(HOVER_SETTLE);
+        draw(cx);
+        let pointer = point(px(300.), px(200.));
+        cx.simulate_mouse_move(pointer, None, gpui_kit::Modifiers::none());
+        bars.borrow_mut().clear();
+        draw(cx);
+        let before = *bars
+            .borrow()
+            .last()
+            .expect("the row under the pointer shows its bar");
+
+        for _ in 0..5 {
+            cx.simulate_event(gpui_kit::ScrollEvent {
+                position: pointer,
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-30.))),
+                ..Default::default()
+            });
+            bars.borrow_mut().clear();
+            draw(cx);
+            assert!(bars.borrow().is_empty(), "a bar shows mid-scroll");
+            cx.executor().advance_clock(HOVER_SETTLE / 4);
+        }
+        // A wheel notch's gap, not long enough to settle.
+        cx.executor().advance_clock(HOVER_SETTLE / 2);
+        draw(cx);
+        assert!(bars.borrow().is_empty());
+        // Nor does an event that leaves the pointer where it was.
+        cx.simulate_mouse_move(pointer, None, gpui_kit::Modifiers::none());
+        draw(cx);
+        assert!(bars.borrow().is_empty());
+
+        cx.executor().advance_clock(HOVER_SETTLE);
+        draw(cx);
+        let after = *bars.borrow().last().expect("hover is back once still");
+        assert!(
+            after > before,
+            "the row now under the pointer: {after} after {before}"
+        );
+
+        // Moving the pointer during a scroll's pause ends it at once.
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: pointer,
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-30.))),
+            ..Default::default()
+        });
+        bars.borrow_mut().clear();
+        draw(cx);
+        assert!(bars.borrow().is_empty());
+        cx.simulate_mouse_move(
+            pointer + point(px(5.), px(0.)),
+            None,
+            gpui_kit::Modifiers::none(),
+        );
+        bars.borrow_mut().clear();
+        draw(cx);
+        assert!(!bars.borrow().is_empty(), "a pointer move shows hover");
+    }
+
+    /// While the scrollbar is held, the rows under the pointer show no
+    /// hover, however long it is held; let go, the row under the pointer
+    /// shows it at once, without a pointer move.
+    #[gpui_kit::test]
+    fn rows_show_no_hover_while_the_scrollbar_is_held(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let bars = Rc::new(RefCell::new(Vec::new()));
+        let noted = bars.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Hovered {
+            state: cx.new(|cx| MessageListState::new(ROWS, cx)),
+            bars: noted,
+        });
+        view.update(cx, |view, cx| {
+            view.state
+                .update(cx, |state, cx| state.scroll_to_item(ROWS / 2, cx));
+        });
+        draw(cx);
+        cx.executor().advance_clock(HOVER_SETTLE);
+        draw(cx);
+        // The scrollbar runs down the rows' right edge.
+        let track = point(px(595.), px(200.));
+        cx.simulate_mouse_move(track, None, gpui_kit::Modifiers::none());
+        draw(cx);
+        assert!(
+            !bars.borrow().is_empty(),
+            "the row under the pointer is hovered"
+        );
+
+        cx.simulate_mouse_down(
+            track,
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::none(),
+        );
+        for step in 1..=6 {
+            cx.simulate_mouse_move(
+                track - point(px(0.), px(step as f32 * 15.)),
+                Some(gpui_kit::MouseButton::Left),
+                gpui_kit::Modifiers::none(),
+            );
+            bars.borrow_mut().clear();
+            draw(cx);
+            assert!(
+                bars.borrow().is_empty(),
+                "a bar shows while the scrollbar is held"
+            );
+        }
+        // Held still for longer than a scroll takes to settle.
+        cx.executor().advance_clock(HOVER_SETTLE * 4);
+        bars.borrow_mut().clear();
+        draw(cx);
+        assert!(
+            bars.borrow().is_empty(),
+            "a bar shows while the scrollbar is held"
+        );
+
+        cx.simulate_mouse_up(
+            track - point(px(0.), px(90.)),
+            gpui_kit::MouseButton::Left,
+            gpui_kit::Modifiers::none(),
+        );
+        bars.borrow_mut().clear();
+        draw(cx);
+        assert!(!bars.borrow().is_empty(), "hover is back once let go");
+    }
+
     #[test]
     fn selection_keys_skip_unselectable_rows() {
         let selectable = |index: usize| index % 2 == 1;
@@ -605,6 +1102,232 @@ mod tests {
         draw(cx);
         assert!(cx.update(|_, cx| view.read(cx).state.read(cx).is_following_tail()));
         assert_eq!(scrollbar.scrolled(), scrollbar.content_height() - viewport);
+    }
+
+    struct Mixed {
+        state: Entity<MessageListState>,
+        scrollbar: MessageListScrollbar,
+    }
+    impl Render for Mixed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).h(px(400.)).child(
+                MessageList::new("mixed", &self.state, |index, _, _| {
+                    div()
+                        .h(px(mixed_height(index)))
+                        .child(format!("Row {index}"))
+                })
+                .scrollbar_handle(&self.scrollbar),
+            )
+        }
+    }
+
+    /// Short rows in the first half, tall ones in the second, so the average
+    /// changes as the reader moves from one to the other.
+    fn mixed_height(index: usize) -> f32 {
+        if index < ROWS / 2 {
+            ROW_HEIGHT
+        } else {
+            ROW_HEIGHT * 3.
+        }
+    }
+
+    /// The transcript's distance from its top in pixels, from its own rows.
+    fn content_top(cx: &mut gpui_kit::VisualTestContext, view: &Entity<Mixed>) -> f32 {
+        let top = cx.update(|_, cx| view.read(cx).state.read(cx).logical_scroll_top());
+        (0..top.item_ix).map(mixed_height).sum::<f32>() + f32::from(top.offset_in_item)
+    }
+
+    /// Dragging the thumb a few pixels scrolls the content a few pixels, in
+    /// short rows and tall ones alike, rather than a whole row at a time.
+    #[gpui_kit::test]
+    fn dragging_the_thumb_scrolls_by_pixels_not_rows(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let scrollbar = MessageListScrollbar::new();
+        let handle = scrollbar.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Mixed {
+            state: cx.new(|cx| MessageListState::new(ROWS, cx)),
+            scrollbar: handle,
+        });
+        draw(cx);
+        draw(cx);
+        let track = scrollbar.content_height();
+        scrollbar.start_drag();
+        let mut grabbed = scrolled_px(&scrollbar);
+        // Up through the tall rows into the short ones, a few pixels at a time.
+        let mut before = content_top(cx, &view);
+        let mut moved = Vec::new();
+        for _ in 0..400 {
+            grabbed -= px(7.);
+            scrollbar.set_offset(point(px(0.), -grabbed));
+            draw(cx);
+            let now = content_top(cx, &view);
+            moved.push(before - now);
+            before = now;
+        }
+        // The estimate held still while rows were measured under the drag.
+        assert_eq!(track, scrollbar.content_height());
+        scrollbar.end_drag();
+        // Through rows already measured, the content moves with the pointer.
+        assert_eq!(moved[..5], [7.; 5]);
+        assert!(
+            moved.iter().all(|step| *step >= 0.),
+            "the content moved against the pointer: {moved:?}"
+        );
+        // No step is a jump to the next row: each is the pointer's move
+        // scaled to the row it is in, never more than a tall row's share.
+        let largest = moved.iter().copied().fold(0., f32::max);
+        assert!(largest < ROW_HEIGHT, "largest step {largest}px");
+        assert!(moved.iter().filter(|step| **step > 0.).count() > 350);
+    }
+
+    /// Rows of the heights a transcript has: one-line messages, long ones,
+    /// images, day dividers, in no order the average describes.
+    fn varied_height(index: usize) -> f32 {
+        [44., 280., 24., 120., 44., 36., 200., 64., 30., 160.][index % 10]
+    }
+
+    struct Varied {
+        state: Entity<MessageListState>,
+        scrollbar: MessageListScrollbar,
+    }
+    impl Render for Varied {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).h(px(400.)).child(
+                MessageList::new("varied", &self.state, |index, _, _| {
+                    div()
+                        .h(px(varied_height(index)))
+                        .child(format!("Row {index}"))
+                })
+                .scrollbar_handle(&self.scrollbar),
+            )
+        }
+    }
+
+    /// Dragging the thumb up a few pixels at a time through rows never laid
+    /// out before moves the content up with it, step by step: never back
+    /// down, and never by a row's worth at once. Guessing a row's height from
+    /// the average moved it too far up into a tall row and back down past a
+    /// short one.
+    #[gpui_kit::test]
+    fn dragging_up_through_rows_of_any_height_never_moves_back(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let scrollbar = MessageListScrollbar::new();
+        let handle = scrollbar.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Varied {
+            state: cx.new(|cx| MessageListState::new(ROWS, cx)),
+            scrollbar: handle,
+        });
+        draw(cx);
+        draw(cx);
+        let content_top = |cx: &mut gpui_kit::VisualTestContext| {
+            let top = cx.update(|_, cx| view.read(cx).state.read(cx).logical_scroll_top());
+            (0..top.item_ix).map(varied_height).sum::<f32>() + f32::from(top.offset_in_item)
+        };
+        scrollbar.start_drag();
+        let mut grabbed = scrolled_px(&scrollbar);
+        let mut before = content_top(cx);
+        let mut moved = Vec::new();
+        for _ in 0..300 {
+            grabbed -= px(7.);
+            scrollbar.set_offset(point(px(0.), -grabbed));
+            draw(cx);
+            let now = content_top(cx);
+            moved.push(before - now);
+            before = now;
+        }
+        scrollbar.end_drag();
+        assert!(
+            moved.iter().all(|step| *step >= 0.),
+            "the content moved back down: {moved:?}"
+        );
+        let largest = moved.iter().copied().fold(0., f32::max);
+        assert!(largest <= 7.5, "largest step {largest}px: {moved:?}");
+    }
+
+    /// Past the end of the measured rows, as when a drag's frozen estimate
+    /// is taller than the rows turned out to be, the position is the end of
+    /// the last row.
+    #[test]
+    fn a_position_past_the_last_row_is_the_end_of_it() {
+        let mut model = ScrollbarModel {
+            count: 3,
+            ..ScrollbarModel::default()
+        };
+        for (index, height) in [(0, px(40.)), (1, px(60.)), (2, px(30.))] {
+            model.heights.insert(index, height);
+            model.height_sum += height;
+        }
+        let average = model.average_row_height().unwrap();
+        for scrolled in [px(130.), px(131.), px(500.)] {
+            assert_eq!(
+                model.offset_at(scrolled, average),
+                ListOffset {
+                    item_ix: 2,
+                    offset_in_item: px(30.),
+                },
+                "{scrolled:?}"
+            );
+        }
+        // Within the rows it is as before.
+        assert_eq!(
+            model.offset_at(px(50.), average),
+            ListOffset {
+                item_ix: 1,
+                offset_in_item: px(10.),
+            }
+        );
+    }
+
+    struct Bottom {
+        state: Entity<MessageListState>,
+        scrollbar: MessageListScrollbar,
+    }
+    impl Render for Bottom {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).h(px(400.)).child(
+                MessageList::new("bottom", &self.state, |index, _, _| {
+                    div()
+                        .h(px(varied_height(index)))
+                        .child(format!("Row {index}"))
+                })
+                .scrollbar_handle(&self.scrollbar),
+            )
+        }
+    }
+
+    /// In a bottom-aligned list, a thumb dragged up through short rows, back
+    /// to the tail and a little up again without letting go lands on a row,
+    /// though the estimate it froze at the start is taller than the rows.
+    #[gpui_kit::test]
+    fn reversing_a_drag_at_the_tail_lands_on_a_row(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let scrollbar = MessageListScrollbar::new();
+        let handle = scrollbar.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Bottom {
+            state: cx.new(|cx| {
+                MessageListState::new(ROWS, cx).with_alignment(gpui_kit::ListAlignment::Bottom)
+            }),
+            scrollbar: handle,
+        });
+        draw(cx);
+        draw(cx);
+        scrollbar.start_drag();
+        let tail = scrolled_px(&scrollbar);
+        let mut grabbed = tail;
+        for _ in 0..60 {
+            grabbed -= px(7.);
+            scrollbar.set_offset(point(px(0.), -grabbed));
+            draw(cx);
+        }
+        // Back to the tail, past it, then a little up, still held.
+        for offset in [tail, tail + px(40.), tail - px(3.), tail - px(9.)] {
+            scrollbar.set_offset(point(px(0.), -offset));
+            draw(cx);
+            let top = cx.update(|_, cx| view.read(cx).state.read(cx).logical_scroll_top());
+            assert!(top.item_ix <= ROWS, "{top:?}");
+        }
+        scrollbar.end_drag();
+        draw(cx);
     }
 
     struct Detached {
