@@ -69,31 +69,52 @@ struct ShowMoreState {
     overflows: bool,
 }
 
-/// Whether each [`ShowMore`] overflowed when it was last measured, by id, so
-/// content that left the screen and comes back, such as a message in a
-/// channel opened again, collapses in its first frame.
+/// What each [`ShowMore`] knew when it last showed, by id, for content that
+/// leaves the screen and comes back, such as a message in a channel opened
+/// again: whether it overflowed, so it collapses in its first frame, and
+/// whether the reader expanded it, so it comes back expanded.
 #[derive(Default)]
-struct ShowMoreMeasures(std::collections::HashMap<ElementId, bool>);
+struct ShowMoreMeasures {
+    overflows: std::collections::HashMap<ElementId, bool>,
+    expanded: std::collections::HashSet<ElementId>,
+}
 
 impl gpui_kit::Global for ShowMoreMeasures {}
 
-/// How many measurements [`ShowMoreMeasures`] keeps before it starts over.
+/// How many ids [`ShowMoreMeasures`] keeps of each before it starts over.
 const SHOW_MORE_REMEMBERED: usize = 4096;
 
 impl ShowMoreMeasures {
     fn get(id: &ElementId, cx: &App) -> Option<bool> {
-        cx.try_global::<Self>()?.0.get(id).copied()
+        cx.try_global::<Self>()?.overflows.get(id).copied()
     }
 
     fn remember(id: &ElementId, overflows: bool, cx: &mut App) {
         if Self::get(id, cx) == Some(overflows) {
             return;
         }
-        let measures = &mut cx.default_global::<Self>().0;
+        let measures = &mut cx.default_global::<Self>().overflows;
         if measures.len() >= SHOW_MORE_REMEMBERED {
             measures.clear();
         }
         measures.insert(id.clone(), overflows);
+    }
+
+    fn expanded(id: &ElementId, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|memory| memory.expanded.contains(id))
+    }
+
+    fn set_expanded(id: &ElementId, expanded: bool, cx: &mut App) {
+        let ids = &mut cx.default_global::<Self>().expanded;
+        if !expanded {
+            ids.remove(id);
+            return;
+        }
+        if ids.len() >= SHOW_MORE_REMEMBERED {
+            ids.clear();
+        }
+        ids.insert(id.clone());
     }
 }
 
@@ -102,9 +123,9 @@ type ToggleHandler = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 /// Long content clipped to a height with a fade and a "Show more" link,
 /// such as a pasted log in a chat message. Content that fits shows as is.
 ///
-/// It remembers whether it is expanded while it stays on screen; pass
-/// `expanded` and `on_toggle` to keep that state elsewhere, for example per
-/// message while a channel is open.
+/// It remembers by id whether the reader expanded it, also when the content
+/// leaves the screen and comes back, for as long as the app runs; pass
+/// `expanded` and `on_toggle` to keep that state elsewhere.
 ///
 /// Whether the content overflows is known once it has laid out. Until then
 /// it uses what it measured the last time content with the same id showed,
@@ -119,6 +140,7 @@ pub struct ShowMore {
     expanded: Option<bool>,
     on_toggle: Option<ToggleHandler>,
     fade: Option<gpui_kit::Hsla>,
+    divider: bool,
 }
 
 impl ShowMore {
@@ -133,6 +155,7 @@ impl ShowMore {
             expanded: None,
             on_toggle: None,
             fade: None,
+            divider: false,
         }
     }
     /// The height above which the content collapses; 600 px by default.
@@ -164,13 +187,25 @@ impl ShowMore {
         self.fade = Some(color.into());
         self
     }
+    /// Shows Show more and Show less as Mattermost does: an outlined
+    /// button centred on a rule across the content's width. The whole row,
+    /// at least 32 px tall, takes the click. The default is a small link
+    /// under the content.
+    pub fn divider_button(mut self) -> Self {
+        self.divider = true;
+        self
+    }
 }
+
+/// The least height of a [`ShowMore::divider_button`] row, which takes the
+/// click across the content's width.
+const DIVIDER_ROW_HEIGHT: gpui_kit::Pixels = gpui_kit::px(32.);
 
 impl gpui_kit::RenderOnce for ShowMore {
     fn render(self, window: &mut Window, cx: &mut App) -> impl gpui_kit::IntoElement {
         use gpui_icons::{LucideIcon, lucide};
         use gpui_kit::base::ElementExt as _;
-        use gpui_kit::{ParentElement as _, prelude::FluentBuilder as _};
+        use gpui_kit::{IntoElement as _, ParentElement as _, prelude::FluentBuilder as _};
 
         use super::theme::{UiText, locale};
 
@@ -179,7 +214,7 @@ impl gpui_kit::RenderOnce for ShowMore {
         let (id, estimate) = (self.id.clone(), self.estimated_height);
         let state = window.use_keyed_state((self.id.clone(), "show-more"), cx, move |_, cx| {
             ShowMoreState {
-                expanded: false,
+                expanded: ShowMoreMeasures::expanded(&id, cx),
                 overflows: ShowMoreMeasures::get(&id, cx)
                     .or_else(|| estimate.map(|height| height > limit))
                     .unwrap_or(false),
@@ -238,20 +273,75 @@ impl gpui_kit::RenderOnce for ShowMore {
         let on_toggle = self.on_toggle;
         let colors = theme.colors;
         let focus_theme = theme.clone();
-        div()
-            .id(self.id.clone())
-            .flex()
-            .flex_col()
-            .child(clip)
-            .when(overflows, |column| {
-                column.child(
-                    div().flex().pt(theme.space(1.)).child(
-                        super::theme::primitives::press::claim(gpui_kit::base::Button::new((
-                            self.id.clone(),
-                            "toggle",
-                        )))
-                        .aria_label(label.clone())
-                        .aria_expanded(expanded)
+        let toggle_id = self.id.clone();
+        let chevron = lucide(if expanded {
+            LucideIcon::ChevronUp
+        } else {
+            LucideIcon::ChevronDown
+        })
+        .size(theme.space(3.5))
+        .text_color(colors.link());
+        let button = super::theme::primitives::press::claim(gpui_kit::base::Button::new((
+            self.id.clone(),
+            "toggle",
+        )))
+        .aria_label(label.clone())
+        .aria_expanded(expanded)
+        .cursor_pointer()
+        .focus_visible(move |style| super::theme::primitives::focus::ring(style, &focus_theme))
+        .on_click(move |_, window, cx| {
+            let next = !expanded;
+            ShowMoreMeasures::set_expanded(&toggle_id, next, cx);
+            toggle_state.update(cx, |state, cx| {
+                state.expanded = next;
+                cx.notify();
+            });
+            if let Some(handler) = &on_toggle {
+                handler(&next, window, cx);
+            }
+        });
+        let text_style = |element: gpui_kit::Div| {
+            element
+                .flex()
+                .items_center()
+                .gap(theme.space(1.))
+                .text_size(theme.text(13.))
+                .line_height(text::line_height(&theme, theme.text(13.)))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(colors.link())
+        };
+        let toggle = if self.divider {
+            // A rule each side of an outlined button; the whole row clicks.
+            let rule = || div().flex_1().h(gpui_kit::px(1.)).bg(colors.border);
+            button
+                .group(SHOW_MORE_GROUP)
+                .w_full()
+                .min_h(DIVIDER_ROW_HEIGHT)
+                .flex()
+                .items_center()
+                .gap(theme.space(3.))
+                .py(theme.space(1.))
+                .rounded(theme.radius.sm)
+                .child(rule())
+                .child(
+                    text_style(div())
+                        .px(theme.space(2.5))
+                        .py(theme.space(1.))
+                        .rounded(theme.radius.sm)
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.background)
+                        .group_hover(SHOW_MORE_GROUP, move |style| style.bg(colors.muted))
+                        .child(chevron)
+                        .child(label),
+                )
+                .child(rule())
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .child(
+                    button
                         .flex()
                         .items_center()
                         .gap(theme.space(1.))
@@ -260,36 +350,25 @@ impl gpui_kit::RenderOnce for ShowMore {
                         .line_height(text::line_height(&theme, theme.text(13.)))
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .text_color(colors.link())
-                        .cursor_pointer()
                         .hover(|style| style.underline())
-                        .focus_visible(move |style| {
-                            super::theme::primitives::focus::ring(style, &focus_theme)
-                        })
-                        .child(
-                            lucide(if expanded {
-                                LucideIcon::ChevronUp
-                            } else {
-                                LucideIcon::ChevronDown
-                            })
-                            .size(theme.space(3.5))
-                            .text_color(colors.link()),
-                        )
-                        .child(label)
-                        .on_click(move |_, window, cx| {
-                            let next = !expanded;
-                            toggle_state.update(cx, |state, cx| {
-                                state.expanded = next;
-                                cx.notify();
-                            });
-                            if let Some(handler) = &on_toggle {
-                                handler(&next, window, cx);
-                            }
-                        }),
-                    ),
+                        .child(chevron)
+                        .child(label),
                 )
+                .into_any_element()
+        };
+        div()
+            .id(self.id.clone())
+            .flex()
+            .flex_col()
+            .child(clip)
+            .when(overflows, |column| {
+                column.child(div().pt(theme.space(1.)).child(toggle))
             })
     }
 }
+
+/// The group a [`ShowMore::divider_button`] row's button hovers with.
+const SHOW_MORE_GROUP: &str = "show-more-toggle";
 
 #[cfg(test)]
 mod show_more_tests {
@@ -467,6 +546,73 @@ mod show_more_tests {
     fn the_measured_height_overrules_too_short_an_estimate(cx: &mut TestAppContext) {
         let (_, _, cx) = revisited(true, 900., Some(100.), cx);
         assert_eq!(toggles(cx), 1);
+    }
+
+    fn click(label: &str, cx: &mut VisualTestContext) {
+        let button = cx.update(|window, _| window.find_by_label(label));
+        cx.simulate_click(button.bounds().center(), gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    /// The reader's Show more holds when the content leaves the screen and
+    /// comes back, as a long message does when its channel is opened again:
+    /// expanded from its first frame back, and collapsed again once they
+    /// pressed Show less.
+    #[gpui_kit::test]
+    fn the_readers_choice_holds_when_the_content_comes_back(cx: &mut TestAppContext) {
+        let (view, frames, cx) = revisited(true, 900., None, cx);
+        click("Show more", cx);
+        show(&view, false, cx);
+        frames.borrow_mut().clear();
+        show(&view, true, cx);
+        assert!(
+            cx.update(|window, _| !window.find_all_by_label("Show less").is_empty()),
+            "it came back collapsed"
+        );
+        assert!(steady(&frames) > px(900.), "expanded from its first frame");
+
+        click("Show less", cx);
+        show(&view, false, cx);
+        frames.borrow_mut().clear();
+        show(&view, true, cx);
+        assert_eq!(toggles(cx), 1);
+        assert!(steady(&frames) < px(300.), "collapsed from its first frame");
+    }
+
+    /// A post with the Mattermost-style toggle, in a 400 px column.
+    struct Divided(bool);
+
+    impl Render for Divided {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let more = ShowMore::new("post", div().h(px(900.)).w_full()).max_height(px(200.));
+            div()
+                .w(px(400.))
+                .child(if self.0 { more.divider_button() } else { more })
+        }
+    }
+
+    fn toggle_bounds(divider: bool, cx: &mut TestAppContext) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+        cx.update(super::super::theme::init);
+        let (_, cx) = cx.add_window_view(move |_, _| Divided(divider));
+        cx.run_until_parked();
+        cx.update(|window, _| window.find_by_label("Show more").bounds())
+    }
+
+    /// `divider_button` makes the whole row under the content the toggle,
+    /// across the column and at least 32 px tall; without it the toggle is
+    /// the small link it was.
+    #[gpui_kit::test]
+    fn the_divider_button_takes_the_whole_row(cx: &mut TestAppContext) {
+        let bounds = toggle_bounds(true, cx);
+        assert_eq!(bounds.size.width, px(400.));
+        assert!(bounds.size.height >= px(32.), "{bounds:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_default_toggle_stays_a_link(cx: &mut TestAppContext) {
+        let bounds = toggle_bounds(false, cx);
+        assert!(bounds.size.width < px(200.), "{bounds:?}");
+        assert!(bounds.size.height < px(32.), "{bounds:?}");
     }
 
     #[gpui_kit::test]
