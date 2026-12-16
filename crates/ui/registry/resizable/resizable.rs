@@ -612,6 +612,61 @@ mod interaction_tests {
         }
     }
 
+    /// A group in a container collapsed to nothing, noting its first
+    /// pane's width in every frame.
+    struct Collapsed {
+        widths: Rc<std::cell::RefCell<Vec<Pixels>>>,
+    }
+    impl Render for Collapsed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let widths = self.widths.clone();
+            // The window sizes its root element itself: the collapsed
+            // container sits inside it.
+            div().size_full().child(
+                div().w(px(0.)).h(px(300.)).child(
+                    Resizable::new("test.split", "Resize test", px(200.))
+                        .first(
+                            canvas(
+                                move |bounds, _, _| widths.borrow_mut().push(bounds.size.width),
+                                |_, _, _, _| {},
+                            )
+                            .size_full(),
+                        )
+                        .second(div())
+                        .first_limits(PaneLimits::new(px(80.), px(400.))),
+                ),
+            )
+        }
+    }
+
+    /// A group measured at zero width is measured: it lays out what it
+    /// measured, the first pane at its 80px minimum, and keeps it. Taking
+    /// zero for "not measured yet", it laid the pane out at the asked 200px
+    /// every frame while the measure clamped it to 80px, and so asked for
+    /// another frame every frame.
+    #[test]
+    fn a_collapsed_group_settles() {
+        let dispatcher = gpui_kit::TestDispatcher::new(0);
+        let mut cx = TestAppContext::build(dispatcher.clone(), None);
+        cx.update(|cx| UiTheme::set(cx, UiTheme::neutral_light()));
+        let widths = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let noted = widths.clone();
+        let window = cx.add_window(move |_, _| Collapsed { widths: noted });
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), &cx);
+        for _ in 0..3 {
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let widths = widths.borrow();
+        // The first frame knows only the asked size; every later one has
+        // what the group measured.
+        assert_eq!(widths.first(), Some(&px(200.)));
+        assert!(
+            widths[1..].iter().all(|width| *width == px(80.)),
+            "the first pane's width, frame by frame: {widths:?}"
+        );
+    }
+
     /// With the measured limits, the keyboard moves the handle across them.
     #[test]
     fn the_handle_moves_within_the_measured_limits() {
