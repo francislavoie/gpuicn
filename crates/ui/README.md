@@ -17,8 +17,8 @@ Add the crate next to the GPUI Kit version it pins:
 
 ```toml
 [dependencies]
-gpuicn = "=0.14.3"
-gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
+gpuicn = "=0.15.0"
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
 ```
 
 Import GPUI types through `gpui_kit`, so your views and the components share
@@ -118,7 +118,7 @@ On macOS, install Xcode's Metal toolchain.
 ## Let the CLI set it up
 
 ```sh
-cargo install gpuicn-cli --version 0.14.3 --locked
+cargo install gpuicn-cli --version 0.15.0 --locked
 gpuicn new my-app --crate
 ```
 
@@ -132,9 +132,9 @@ stay `ui::…` either way.
 
 ## Compatibility
 
-| gpuicn | GPUI Kit | gpui-pre | gpui-icons | Rust |
+| gpuicn | GPUI Kit | GPUI | gpui-icons | Rust |
 | --- | --- | --- | --- | --- |
-| 0.14.3 | 0.13.0 | 0.3.16 | 0.10.0 | 1.100 |
+| 0.15.0 | 1.0.0 | 0.3.0 | 0.11.0 | 1.100 |
 
 gpuicn follows each GPUI Kit minor release with a gpuicn minor release; patch
 releases add things or fix them. Keep the `gpuicn` and `gpui-kit` pins

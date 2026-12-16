@@ -4,7 +4,16 @@ Notable changes to gpuicn. Detailed notes for each release are in
 [docs/releases](docs/releases/). Installed source never updates itself; run
 `gpuicn diff` after upgrading to see what a release changes in your copy.
 
-## Unreleased
+## 0.15.0
+
+### Changed
+
+- Runtime: gpuicn moves to GPUI Kit 1.0.0, which runs on the official
+  `gpui` 0.3.0 crates from zed-industries/gpui instead of the `gpui-pre`
+  snapshots. Pins: `gpui-kit =1.0.0` (was `=0.13.0`), `gpui_platform =0.3.0`
+  (was `gpui-pre-platform =0.3.16`), `gpui-icons =0.11.0` (was `=0.10.0`).
+  Code that imports GPUI through `gpui_kit` needs no change; apps that name
+  `gpui-pre` crates in Cargo.toml switch to the official names.
 
 ### Added
 

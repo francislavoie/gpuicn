@@ -36,7 +36,7 @@ sudo apt-get install libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommo
 ```
 
 ```sh
-cargo install gpuicn-cli --version 0.14.3 --locked
+cargo install gpuicn-cli --version 0.15.0 --locked
 gpuicn new my-app --base-color zinc  # cargo new + pinned deps, Geist fonts, theme, Button and a starter window
 cd my-app && cargo run
 gpuicn add sidebar dialog
@@ -113,17 +113,18 @@ has its Cargo.toml and `main.rs`.
 
 ## Requirements and platform scope
 
-| gpuicn | GPUI Kit | gpui-pre | gpui-icons | Rust |
+| gpuicn | GPUI Kit | GPUI | gpui-icons | Rust |
 | --- | --- | --- | --- | --- |
-| 0.14.3 | 0.13.0 | 0.3.16 | 0.10.0 | 1.100 |
+| 0.15.0 | 1.0.0 | 0.3.0 | 0.11.0 | 1.100 |
 
 [GPUI Kit](https://github.com/longbridge/gpui-kit) is Longbridge's component
 framework for GPUI; its base controls supply the behavior gpuicn styles.
-`gpui-pre` is GPUI Kit's pinned snapshot of Zed's GPUI, which apps and
-components import as `gpui_kit::*`.
+GPUI is Zed's UI framework, released from
+[zed-industries/gpui](https://github.com/zed-industries/gpui); apps and
+components import it as `gpui_kit::*`.
 
-Rust 1.100 or newer. gpuicn v0.14.3 targets GPUI Kit 0.13.0 and its pinned
-`gpui-pre` 0.3.16 runtime; import GPUI types through `gpui_kit`. Apps on another
+Rust 1.100 or newer. gpuicn v0.15.0 targets GPUI Kit 1.0.0 and its pinned
+GPUI 0.3.0 runtime; import GPUI types through `gpui_kit`. Apps on another
 GPUI revision must migrate first. macOS native builds need Xcode's Metal toolchain;
 Linux needs GPUI's system libraries (fontconfig, xcb, xkbcommon, Wayland), listed
 in the quick start.

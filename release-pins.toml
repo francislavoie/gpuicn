@@ -13,17 +13,18 @@ font_sans = "geist"
 font_mono = "geist-mono"
 
 [gpui]
-package = "gpui-pre"
-version = "0.3.16"
-commit = "344bcda06a42124147911e689684d48a8853ef6b"
+package = "gpui"
+version = "0.3.0"
+# zed-industries/gpui tag v0.3.0
+commit = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9"
 
 [gpui_kit]
-version = "0.13.0"
-commit = "24bbe05a8345e463355792e6d070f2269aec2e7a"
+version = "1.0.0"
+commit = "9c586e3a6ee147841a75aed97a33dcc8f47a870f"
 
 [gpui_icons]
-version = "0.10.0"
-commit = "f70268e4dc58ea18807cfc3d86da831395c1c582"
+version = "0.11.0"
+commit = "3ae578ac64886f253733573c7ca4a370b4976b88"
 lucide_version = "1.89.0"
 lucide_commit = "e284334dbe0a2d4ec1d6656f829b9c86355b9d8a"
 

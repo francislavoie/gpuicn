@@ -8,12 +8,12 @@ default-run = "registry-install-fixture"
 
 [dependencies]
 web-time = "1.1"
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit"] }
-gpui-icons = "=0.10.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+gpui-icons = "=0.11.0"
 
-gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
 
 [dev-dependencies]
-gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "x11", "component", "test-support"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "x11", "component", "test-support"] }
 
 [workspace]
