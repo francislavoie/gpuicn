@@ -33,7 +33,10 @@ Notable changes to gpuicn. Detailed notes for each release are in
   the gap around separators, for long menus such as a chat message's.
 - Menu: `MenuState::consume_dismissing_press()` lets a left press outside
   the menu only close it, so it does not also click what is under it; a
-  right press still reaches it.
+  right press, or a press on another menu's trigger, still reaches it.
+- Button: `Button::opens_menu()`, and `press::opens_menu()` for any element,
+  mark a menu trigger, so a press on it that closes another menu opens its
+  own in the same click. A `Menu` button is one already.
 
 ### Fixed
 

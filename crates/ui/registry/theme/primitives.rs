@@ -588,7 +588,9 @@ pub fn erase(element: impl IntoElement) -> AnyElement {
 /// keeps both from happening, so a click on a button inside a clickable row
 /// is the button's alone and pressing it never starts a selection.
 pub mod press {
-    use gpui_kit::{App, Global, InteractiveElement, MouseButton, base::GlobalState};
+    use gpui_kit::{
+        App, Global, InteractiveElement, MouseButton, Pixels, Point, base::GlobalState,
+    };
 
     /// Set while the current press belongs to a control that drags with it.
     #[derive(Default)]
@@ -632,6 +634,31 @@ pub mod press {
     /// Whether a control claimed the current press for a drag of its own.
     pub fn drag_claimed(cx: &App) -> bool {
         cx.try_global::<DragClaim>().is_some_and(|claim| claim.0)
+    }
+
+    /// Where the last left press on a menu trigger began.
+    #[derive(Default)]
+    struct TriggerPress(Option<Point<Pixels>>);
+
+    impl Global for TriggerPress {}
+
+    /// Marks `element` as one that opens a menu. A left press on it that
+    /// closes another menu still reaches it, so one click moves from one
+    /// menu to the next (see `MenuState::consume_dismissing_press`).
+    pub fn opens_menu<T: InteractiveElement>(element: T) -> T {
+        // A capture listener, so it runs before an open menu's own, which
+        // is painted later.
+        element.capture_any_mouse_down(|event, _, cx| {
+            if event.button == MouseButton::Left {
+                cx.default_global::<TriggerPress>().0 = Some(event.position);
+            }
+        })
+    }
+
+    /// Whether the left press at `position` began on an element marked
+    /// with [`opens_menu`]. Answers once per press.
+    pub fn take_menu_trigger(position: Point<Pixels>, cx: &mut App) -> bool {
+        cx.default_global::<TriggerPress>().0.take() == Some(position)
     }
 
     /// Forgets the last press's claim. Call it in the capture phase of a

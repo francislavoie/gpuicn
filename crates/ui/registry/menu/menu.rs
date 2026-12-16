@@ -5,7 +5,7 @@ use super::{
     theme::{
         UiTheme, apply_style,
         locale::DirectionalStyled as _,
-        primitives::{disabled, dismiss, surface, text},
+        primitives::{disabled, dismiss, press, surface, text},
     },
 };
 use gpui_icons::{LucideIcon, lucide};
@@ -269,8 +269,11 @@ impl MenuState {
     }
     /// Lets a left press outside the menu only close it, as a native menu
     /// or a web menu over a backdrop does: nothing under the press sees it,
-    /// so it does not also open or select what it lands on. A right press
-    /// still reaches what is under it, so a context menu can move there.
+    /// so it does not also open or select what it lands on. A press on
+    /// another menu's trigger (a `Menu` button, or an element marked with
+    /// `Button::opens_menu` or `press::opens_menu`) still reaches it, so
+    /// one click moves from one menu to the next. A right press still
+    /// reaches what is under it, so a context menu can move there.
     pub fn consume_dismissing_press(mut self) -> Self {
         self.consume_dismissing_press = true;
         self
@@ -700,7 +703,10 @@ impl Render for MenuState {
                                 .any(|b| b.contains(&event.position))
                         {
                             this.close(false, window, cx);
-                            if this.consume_dismissing_press && event.button == MouseButton::Left {
+                            if this.consume_dismissing_press
+                                && event.button == MouseButton::Left
+                                && !press::take_menu_trigger(event.position, cx)
+                            {
                                 cx.stop_propagation();
                             }
                         }
@@ -1066,7 +1072,7 @@ impl RenderOnce for Menu {
                 })
                 .child(area);
         } else {
-            base = base.child(
+            base = press::opens_menu(base).child(
                 Button::new(("menu-button", state.entity_id()))
                     .track_focus(&focus)
                     .tab_stop(focus.tab_stop)
@@ -1298,6 +1304,7 @@ mod tests {
 
     struct Underneath {
         state: Entity<MenuState>,
+        other: Entity<MenuState>,
         clicks: Rc<std::cell::Cell<usize>>,
     }
     impl Render for Underneath {
@@ -1317,6 +1324,13 @@ mod tests {
                         .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
                 )
                 .child(Menu::new(&self.state, "Actions").context_area(div()))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(400.))
+                        .left(px(20.))
+                        .child(Menu::new(&self.other, "More")),
+                )
         }
     }
 
@@ -1326,15 +1340,7 @@ mod tests {
     fn the_press_that_closes_a_menu_clicks_nothing_under_it(cx: &mut gpui_kit::TestAppContext) {
         cx.update(super::super::theme::init);
         let clicks = Rc::new(std::cell::Cell::new(0));
-        let (view, cx) = cx.add_window_view({
-            let clicks = clicks.clone();
-            move |_, cx| Underneath {
-                state: cx.new(|cx| {
-                    MenuState::new([MenuItem::new("copy", "Copy")], cx).consume_dismissing_press()
-                }),
-                clicks,
-            }
-        });
+        let (view, cx) = underneath(cx, clicks.clone());
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| {
@@ -1351,6 +1357,54 @@ mod tests {
         assert_eq!(clicks.get(), 0, "the closing press clicked the row");
         cx.simulate_click(row, gpui_kit::Modifiers::default());
         assert_eq!(clicks.get(), 1, "a further press clicks it");
+    }
+
+    fn underneath(
+        cx: &mut gpui_kit::TestAppContext,
+        clicks: Rc<std::cell::Cell<usize>>,
+    ) -> (Entity<Underneath>, &mut gpui_kit::VisualTestContext) {
+        cx.add_window_view(move |_, cx| {
+            let menu = |cx: &mut App| {
+                cx.new(|cx| {
+                    MenuState::new([MenuItem::new("copy", "Copy")], cx).consume_dismissing_press()
+                })
+            };
+            Underneath {
+                state: menu(cx),
+                other: menu(cx),
+                clicks,
+            }
+        })
+    }
+
+    /// A press on another menu's trigger closes the open menu and opens
+    /// that one in the same click; a second press on it closes it.
+    #[gpui_kit::test]
+    fn a_press_on_another_trigger_moves_to_its_menu(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        cx.update(super::super::theme::init);
+        let (view, cx) = underneath(cx, Rc::default());
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |menu, cx| {
+                menu.open_at(Some(gpui_kit::point(px(500.), px(20.))), window, cx)
+            });
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let open = |cx: &mut gpui_kit::VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                (view.state.read(cx).is_open(), view.other.read(cx).is_open())
+            })
+        };
+        let more = cx.update(|window, _| window.find_by_label("More").bounds().center());
+        cx.simulate_click(more, gpui_kit::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(open(cx), (false, true), "the press moved to the other menu");
+        cx.simulate_click(more, gpui_kit::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(open(cx), (false, false), "a second press closes it");
     }
 
     /// A menu taller than its cap scrolls inside it, fades the edge that has
