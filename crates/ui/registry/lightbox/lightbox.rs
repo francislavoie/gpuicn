@@ -358,6 +358,7 @@ impl Render for LightboxState {
         div()
             .id((id.clone(), "stage"))
             .relative()
+            .capture_any_mouse_down(|_, _, cx| super::theme::primitives::press::reset(cx))
             .w(self.stage.x)
             .h(self.stage.y)
             .overflow_hidden()
@@ -408,6 +409,13 @@ impl Render for LightboxState {
             }))
             .on_click(
                 cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
+                    // A click on a control, such as a double-click on Next
+                    // to go two images on, is the control's alone: it
+                    // neither closes the viewer nor zooms.
+                    if super::theme::primitives::press::claimed(cx) {
+                        this.backdrop_press = false;
+                        return;
+                    }
                     // A click on the dark area around the image closes the
                     // viewer, as in every image viewer, zoomed or not.
                     if this.take_backdrop_click() {
@@ -778,6 +786,80 @@ mod tests {
             state.press(point(px(400.), px(300.)));
             assert!(!state.take_backdrop_click());
         });
+    }
+
+    /// Presses `label` twice within the double-click interval, as a
+    /// platform reports them: the second press and release say so.
+    fn double_click(cx: &mut gpui_kit::VisualTestContext, label: &str) {
+        use gpui_kit::{
+            Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, test::TestQueryExt as _,
+        };
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = cx
+            .update(|window, _| window.find_by_label(label))
+            .bounds()
+            .center();
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position: at,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: at,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count,
+            });
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_on_a_control_is_two_clicks_of_it(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let (app, cx) = cx.add_window_view(|_, cx| App {
+            handle: super::DialogHandle::new(false),
+            state: cx.new(|_| {
+                LightboxState::new(
+                    ["a.png", "b.png", "c.png", "d.png"]
+                        .map(|name| LightboxImage::new(name, name).dimensions(100, 100)),
+                )
+            }),
+            marked: false,
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            let handle = app.read(cx).handle.clone();
+            handle.open(window, cx);
+        });
+        cx.run_until_parked();
+        let state = app.read_with(cx, |app, _| app.state.clone());
+        let read = |cx: &mut gpui_kit::VisualTestContext| {
+            state.read_with(cx, |state, _| (state.index(), state.zoom()))
+        };
+        double_click(cx, "Next image");
+        assert_eq!(read(cx), (2, 1.), "Next twice, and no zoom");
+        double_click(cx, "Previous image");
+        assert_eq!(read(cx), (0, 1.), "Previous twice, and no zoom");
+        double_click(cx, "Zoom in");
+        assert_eq!(read(cx), (0, 1.25 * 1.25), "Zoom in twice");
+        double_click(cx, "Zoom out");
+        assert_eq!(read(cx), (0, 1.), "Zoom out twice");
+        assert!(
+            app.read_with(cx, |app, _| app.handle.is_open()),
+            "no control's click closed the viewer"
+        );
+        let height = cx.update(|window, _| window.viewport_size().height);
+        cx.simulate_click(
+            point(px(20.), height - px(20.)),
+            gpui_kit::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        assert!(!app.read_with(cx, |app, _| app.handle.is_open()));
     }
 
     #[gpui_kit::test]
