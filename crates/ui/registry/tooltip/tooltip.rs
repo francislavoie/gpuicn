@@ -7,9 +7,9 @@ use gpui_kit::base::{
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext as _, AvailableSpace, Background, Bounds, Context,
     DispatchPhase, ElementId, Entity, FocusHandle, Global, HitboxBehavior, InteractiveElement as _,
-    IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, PathBuilder, Pixels, ScrollEvent,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
-    Window, div, point, px,
+    IntoElement, MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement, PathBuilder,
+    Pixels, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, WeakEntity, Window, div, point, px,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -271,6 +271,7 @@ fn anchor(build: TipBuilder) -> impl IntoElement {
             }
             let view_id = window.current_view();
             let moved = hitbox.clone();
+            let build_exit = build.clone();
             let build = build.clone();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
@@ -282,6 +283,13 @@ fn anchor(build: TipBuilder) -> impl IntoElement {
                         window,
                         cx,
                     );
+                }
+            });
+            // The pointer can leave the window from over the trigger, with no
+            // move outside it to say so.
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    hover(false, trigger, &build_exit, view_id, window, cx);
                 }
             });
             let pressed = hitbox.clone();
@@ -576,6 +584,42 @@ mod tests {
             None,
             Modifiers::default(),
         );
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("anchored-tooltip").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn anchored_tooltips_hide_when_the_pointer_leaves_the_window(cx: &mut TestAppContext) {
+        struct Probe;
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    div()
+                        .id("edge")
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .size(px(40.))
+                        .anchored_tooltip(|_, cx| text_tooltip("Edge".into(), cx)),
+                )
+            }
+        }
+        cx.update(super::super::theme::init);
+        let (_, visual) = cx.add_window_view(|_, _| Probe);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.simulate_mouse_move(gpui_kit::point(px(5.), px(20.)), None, Modifiers::default());
+        visual.executor().advance_clock(Duration::from_millis(550));
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("anchored-tooltip").is_some());
+
+        // Out of the window across its left edge: no move lands outside the
+        // trigger first.
+        visual.simulate_event(gpui_kit::MouseExitEvent {
+            position: gpui_kit::point(px(-1.), px(20.)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        });
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("anchored-tooltip").is_none());
     }
