@@ -4,6 +4,15 @@ Notable changes to gpuicn. Detailed notes for each release are in
 [docs/releases](docs/releases/). Installed source never updates itself; run
 `gpuicn diff` after upgrading to see what a release changes in your copy.
 
+## Unreleased
+
+### Added
+
+- Collapsible: `ShowMore::estimated_height(height)` takes a rough height for content not yet measured, such as one from its line count, so long content starts collapsed, with its Show more link, in its first frame. The measured height replaces it once the content lays out.
+### Fixed
+
+- Collapsible: a `ShowMore` whose content showed before, such as a long message in a channel opened again, is collapsed with its Show more link in its first frame instead of one frame later. It remembers by id whether its content overflowed when last measured.
+
 ## 0.15.1
 
 ### Added

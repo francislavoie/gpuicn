@@ -69,6 +69,34 @@ struct ShowMoreState {
     overflows: bool,
 }
 
+/// Whether each [`ShowMore`] overflowed when it was last measured, by id, so
+/// content that left the screen and comes back, such as a message in a
+/// channel opened again, collapses in its first frame.
+#[derive(Default)]
+struct ShowMoreMeasures(std::collections::HashMap<ElementId, bool>);
+
+impl gpui_kit::Global for ShowMoreMeasures {}
+
+/// How many measurements [`ShowMoreMeasures`] keeps before it starts over.
+const SHOW_MORE_REMEMBERED: usize = 4096;
+
+impl ShowMoreMeasures {
+    fn get(id: &ElementId, cx: &App) -> Option<bool> {
+        cx.try_global::<Self>()?.0.get(id).copied()
+    }
+
+    fn remember(id: &ElementId, overflows: bool, cx: &mut App) {
+        if Self::get(id, cx) == Some(overflows) {
+            return;
+        }
+        let measures = &mut cx.default_global::<Self>().0;
+        if measures.len() >= SHOW_MORE_REMEMBERED {
+            measures.clear();
+        }
+        measures.insert(id.clone(), overflows);
+    }
+}
+
 type ToggleHandler = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
 /// Long content clipped to a height with a fade and a "Show more" link,
@@ -77,23 +105,31 @@ type ToggleHandler = std::rc::Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 /// It remembers whether it is expanded while it stays on screen; pass
 /// `expanded` and `on_toggle` to keep that state elsewhere, for example per
 /// message while a channel is open.
+///
+/// Whether the content overflows is known once it has laid out. Until then
+/// it uses what it measured the last time content with the same id showed,
+/// or else [`ShowMore::estimated_height`], so content that comes back or
+/// that the app can size roughly is collapsed from its first frame.
 #[derive(gpui_kit::IntoElement)]
 pub struct ShowMore {
     id: ElementId,
     content: gpui_kit::AnyElement,
     max_height: gpui_kit::Pixels,
+    estimated_height: Option<gpui_kit::Pixels>,
     expanded: Option<bool>,
     on_toggle: Option<ToggleHandler>,
     fade: Option<gpui_kit::Hsla>,
 }
 
 impl ShowMore {
-    /// Wraps `content`. Keep `id` stable for the content.
+    /// Wraps `content`. Keep `id` stable for the content and unique in the
+    /// app: what it measures is remembered by `id`.
     pub fn new(id: impl Into<ElementId>, content: impl gpui_kit::IntoElement) -> Self {
         Self {
             id: id.into(),
             content: content.into_any_element(),
             max_height: SHOW_MORE_HEIGHT,
+            estimated_height: None,
             expanded: None,
             on_toggle: None,
             fade: None,
@@ -102,6 +138,13 @@ impl ShowMore {
     /// The height above which the content collapses; 600 px by default.
     pub fn max_height(mut self, height: gpui_kit::Pixels) -> Self {
         self.max_height = height;
+        self
+    }
+    /// A rough height for the content, for example from its line count, that
+    /// decides whether it starts collapsed before it has been measured. The
+    /// measured height replaces it once the content lays out.
+    pub fn estimated_height(mut self, height: gpui_kit::Pixels) -> Self {
+        self.estimated_height = Some(height);
         self
     }
     /// Controls whether the content is expanded.
@@ -132,17 +175,23 @@ impl gpui_kit::RenderOnce for ShowMore {
         use super::theme::{UiText, locale};
 
         let theme = UiTheme::read(cx).clone();
-        let state = window.use_keyed_state((self.id.clone(), "show-more"), cx, |_, _| {
-            ShowMoreState::default()
+        let limit = self.max_height;
+        let (id, estimate) = (self.id.clone(), self.estimated_height);
+        let state = window.use_keyed_state((self.id.clone(), "show-more"), cx, move |_, cx| {
+            ShowMoreState {
+                expanded: false,
+                overflows: ShowMoreMeasures::get(&id, cx)
+                    .or_else(|| estimate.map(|height| height > limit))
+                    .unwrap_or(false),
+            }
         });
         let (stored, overflows) = {
             let state = state.read(cx);
             (state.expanded, state.overflows)
         };
         let expanded = self.expanded.unwrap_or(stored);
-        let limit = self.max_height;
         let fade = self.fade.unwrap_or_else(|| theme.colors.background.into());
-        let measured = state.clone();
+        let (measured, measured_id) = (state.clone(), self.id.clone());
         let clip = div()
             .relative()
             .when(!expanded, |clip| clip.max_h(limit).overflow_hidden())
@@ -152,6 +201,7 @@ impl gpui_kit::RenderOnce for ShowMore {
                         // The content's natural height, measured inside the
                         // clip, decides whether there is more to show.
                         let overflows = bounds.size.height > limit + gpui_kit::px(0.5);
+                        ShowMoreMeasures::remember(&measured_id, overflows, cx);
                         if measured.read(cx).overflows != overflows {
                             measured.update(cx, |state, cx| {
                                 state.overflows = overflows;
@@ -246,7 +296,8 @@ mod show_more_tests {
     use super::ShowMore;
     use gpui_kit::{
         Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-        TestAppContext, VisualTestContext, Window, div, px, test::TestQueryExt as _,
+        TestAppContext, VisualTestContext, Window, div, prelude::FluentBuilder as _, px,
+        test::TestQueryExt as _,
     };
 
     struct Post(f32);
@@ -299,6 +350,123 @@ mod show_more_tests {
         cx.update(|window, _| {
             window.find_by_label("Show less");
         });
+    }
+
+    /// A post that comes and goes, as a message does when its channel is
+    /// left and opened again. It records its height in every frame it
+    /// shows in: the test window draws again by itself whenever something
+    /// asks it to, so only these heights tell what each frame showed.
+    struct Revisited {
+        shown: bool,
+        height: f32,
+        estimate: Option<f32>,
+        frames: std::rc::Rc<std::cell::RefCell<Vec<gpui_kit::Pixels>>>,
+    }
+
+    impl Render for Revisited {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui_kit::base::ElementExt as _;
+            let (height, estimate, frames) = (self.height, self.estimate, self.frames.clone());
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .when(self.shown, |root| {
+                    root.child(
+                        div()
+                            .w(px(400.))
+                            .on_prepaint(move |bounds, _, _| {
+                                frames.borrow_mut().push(bounds.size.height)
+                            })
+                            .child({
+                                let more = ShowMore::new("post", div().h(px(height)).w_full())
+                                    .max_height(px(200.));
+                                match estimate {
+                                    Some(estimate) => more.estimated_height(px(estimate)),
+                                    None => more,
+                                }
+                            }),
+                    )
+                })
+        }
+    }
+
+    type Frames = std::rc::Rc<std::cell::RefCell<Vec<gpui_kit::Pixels>>>;
+
+    fn revisited(
+        shown: bool,
+        height: f32,
+        estimate: Option<f32>,
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::Entity<Revisited>, Frames, &mut VisualTestContext) {
+        cx.update(super::super::theme::init);
+        let frames = Frames::default();
+        let recorded = frames.clone();
+        let (view, cx) = cx.add_window_view(move |_, _| Revisited {
+            shown,
+            height,
+            estimate,
+            frames: recorded,
+        });
+        cx.run_until_parked();
+        (view, frames, cx)
+    }
+
+    fn toggles(cx: &mut VisualTestContext) -> usize {
+        cx.update(|window, _| window.find_all_by_label("Show more").len())
+    }
+
+    fn show(view: &gpui_kit::Entity<Revisited>, shown: bool, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| {
+            view.shown = shown;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    /// Every frame drew the post at the height it settled at.
+    fn steady(frames: &Frames) -> gpui_kit::Pixels {
+        let frames = frames.borrow();
+        let last = *frames.last().expect("the post drew");
+        assert!(
+            frames.iter().all(|height| *height == last),
+            "the post changed height between frames: {frames:?}"
+        );
+        last
+    }
+
+    #[gpui_kit::test]
+    fn content_seen_before_collapses_in_its_first_frame(cx: &mut TestAppContext) {
+        let (view, frames, cx) = revisited(true, 900., None, cx);
+        assert_eq!(toggles(cx), 1);
+        show(&view, false, cx);
+        assert_eq!(toggles(cx), 0);
+        // Back on screen, it is collapsed with its toggle from its first
+        // frame on.
+        frames.borrow_mut().clear();
+        show(&view, true, cx);
+        assert_eq!(toggles(cx), 1);
+        assert!(steady(&frames) < px(300.));
+    }
+
+    #[gpui_kit::test]
+    fn an_estimate_collapses_content_never_measured(cx: &mut TestAppContext) {
+        let (_, frames, cx) = revisited(true, 900., Some(800.), cx);
+        assert_eq!(toggles(cx), 1);
+        let height = steady(&frames);
+        assert!(height < px(300.), "clipped near 200 px, got {height:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_measured_height_overrules_too_tall_an_estimate(cx: &mut TestAppContext) {
+        let (_, _, cx) = revisited(true, 120., Some(800.), cx);
+        assert_eq!(toggles(cx), 0);
+    }
+
+    #[gpui_kit::test]
+    fn the_measured_height_overrules_too_short_an_estimate(cx: &mut TestAppContext) {
+        let (_, _, cx) = revisited(true, 900., Some(100.), cx);
+        assert_eq!(toggles(cx), 1);
     }
 
     #[gpui_kit::test]
