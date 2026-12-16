@@ -688,7 +688,7 @@ impl RenderOnce for MessageList {
         }
         let held = scrollbar.0.borrow().dragging;
         let settle = hover_settle(&self.id, &self.state, held, window, cx);
-        let scrolled_up = self.show_jump || self.state.read(cx).is_scrolled_up();
+        let show_jump = self.show_jump;
         let mut renderer = self.renderer;
         let measure = scrollbar.clone();
         // Rows own their spacing and gutters, so the Kit row wrapper adds none.
@@ -791,8 +791,14 @@ impl RenderOnce for MessageList {
                 &scrollbar,
                 cx,
             ))
-            .when(scrolled_up, |root| {
-                root.child(
+            .child({
+                // Whether the reader is scrolled up is known once the rows
+                // have laid out, after this renders: a list opened away from
+                // its end, or scrolled there this frame, shows the pill in
+                // the same frame.
+                let scrolled = self.state.clone();
+                PaintWhen::new(
+                    move |cx| show_jump || scrolled.read(cx).is_scrolled_up(),
                     div()
                         .absolute()
                         .left_0()
@@ -828,6 +834,77 @@ impl RenderOnce for MessageList {
                 )
             });
         apply_style(root, &self.style)
+    }
+}
+
+/// `child`, prepainted and painted only if `visible` says so when its turn
+/// comes, after the elements before it have laid out. It always takes its
+/// layout, so `child` must take no room, as an absolute overlay does.
+struct PaintWhen {
+    visible: Box<dyn Fn(&App) -> bool>,
+    child: gpui_kit::AnyElement,
+}
+
+impl PaintWhen {
+    fn new(visible: impl Fn(&App) -> bool + 'static, child: impl IntoElement) -> Self {
+        Self {
+            visible: Box::new(visible),
+            child: child.into_any_element(),
+        }
+    }
+}
+
+impl gpui_kit::Element for PaintWhen {
+    type RequestLayoutState = ();
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui_kit::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let visible = (self.visible)(cx);
+        if visible {
+            self.child.prepaint(window, cx);
+        }
+        visible
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui_kit::GlobalElementId>,
+        _: Option<&gpui_kit::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        visible: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *visible {
+            self.child.paint(window, cx);
+        }
     }
 }
 
@@ -1365,6 +1442,72 @@ mod tests {
         cx.simulate_click(point(px(300.), px(372.)), gpui_kit::Modifiers::default());
         draw(cx);
         assert_eq!(*jumps.borrow(), 1);
+    }
+
+    /// A transcript that opens away from its end, as a channel opened at its
+    /// first unread message does. After the list, in every frame, it notes
+    /// how many jump pills the frame has: the test window draws again by
+    /// itself whenever something asks it to, so only these notes tell what
+    /// each frame showed.
+    struct OpenedAt {
+        state: Entity<MessageListState>,
+        frames: Rc<RefCell<Vec<usize>>>,
+    }
+    impl Render for OpenedAt {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui_kit::test::TestQueryExt as _;
+            let frames = self.frames.clone();
+            div()
+                .w(px(600.))
+                .h(px(400.))
+                .child(MessageList::new("opened", &self.state, |index, _, _| {
+                    div().h(px(ROW_HEIGHT)).child(format!("Row {index}"))
+                }))
+                .child(
+                    gpui_kit::canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let pills = window.find_all_by_label("Jump to latest").len();
+                            frames.borrow_mut().push(pills);
+                        },
+                    )
+                    .absolute()
+                    .size(px(1.)),
+                )
+        }
+    }
+
+    /// The pill shows from the first frame of a transcript opened away from
+    /// its end, not from a frame later.
+    #[gpui_kit::test]
+    fn the_jump_pill_shows_in_the_first_frame_away_from_the_end(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let noted = frames.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| OpenedAt {
+            state: cx.new(|cx| {
+                let mut state = MessageListState::new(ROWS, cx);
+                state.scroll_to_item(ROWS / 2, cx);
+                state
+            }),
+            frames: noted,
+        });
+        cx.run_until_parked();
+        let noted = frames.borrow().clone();
+        assert!(!noted.is_empty());
+        assert!(
+            noted.iter().all(|pills| *pills == 1),
+            "pills in each frame: {noted:?}"
+        );
+        // Back at the end, the pill goes.
+        view.update(cx, |view, cx| {
+            view.state.update(cx, |state, cx| state.scroll_to_end(cx))
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            use gpui_kit::test::TestQueryExt as _;
+            assert!(window.find_all_by_label("Jump to latest").is_empty());
+        });
     }
 
     fn scrolled_px(scrollbar: &MessageListScrollbar) -> Pixels {

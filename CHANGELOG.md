@@ -11,6 +11,7 @@ Notable changes to gpuicn. Detailed notes for each release are in
 - Collapsible: `ShowMore::estimated_height(height)` takes a rough height for content not yet measured, such as one from its line count, so long content starts collapsed, with its Show more link, in its first frame. The measured height replaces it once the content lays out.
 ### Fixed
 
+- Message List: the "Jump to latest" pill shows in the first frame of a transcript that opens away from its end, such as a channel opened at its first unread message, instead of one frame later. Whether the reader is scrolled up is now read after the rows lay out in the same frame.
 - Collapsible: a `ShowMore` whose content showed before, such as a long message in a channel opened again, is collapsed with its Show more link in its first frame instead of one frame later. It remembers by id whether its content overflowed when last measured.
 
 ## 0.15.1
