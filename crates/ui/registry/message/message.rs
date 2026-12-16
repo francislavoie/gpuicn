@@ -418,10 +418,14 @@ impl RenderOnce for Message {
         let hover = (self.actions.is_some() || self.author_hover.is_some()).then(|| {
             window.use_keyed_state((self.id.clone(), "hover"), cx, |_, _| HoverState::default())
         });
+        // While the list scrolls, the row under the pointer shows none of
+        // its hover: highlight, action bar, author extras or gutter time.
+        let paused = super::theme::primitives::row_hover_paused(window, cx);
         let show_actions = selected
-            || hover
-                .as_ref()
-                .is_some_and(|hover| hover.read(cx).row || hover.read(cx).bar);
+            || !paused
+                && hover
+                    .as_ref()
+                    .is_some_and(|hover| hover.read(cx).row || hover.read(cx).bar);
         let author_hover = self
             .author_hover
             .filter(|_| show_actions && !self.continuation)
@@ -686,7 +690,7 @@ impl RenderOnce for Message {
         let marker_id = self.id.clone();
         let root = div()
             .id(self.id.clone())
-            .group(group.clone())
+            .when(!paused, |row| row.group(group.clone()))
             .role(Role::ListItem)
             .relative()
             .w_full()
@@ -700,7 +704,7 @@ impl RenderOnce for Message {
             })
             .border_start_2(dir)
             .border_color(colors.primary.opacity(0.))
-            .when(!selected, |row| {
+            .when(!selected && !paused, |row| {
                 row.hover(move |style| style.bg(colors.muted.opacity(0.5)))
             })
             .when(self.highlight == MessageHighlight::Mention, |row| {
@@ -760,11 +764,16 @@ impl RenderOnce for Message {
                     })
             })
             .when_some(hover.clone(), |row, hover| {
-                row.on_hover(move |hovered, _, cx| {
+                row.on_hover(move |hovered, window, cx| {
+                    let paused = super::theme::primitives::row_hover_paused(window, cx);
                     hover.update(cx, |hover, cx| {
                         if hover.row != *hovered {
                             hover.row = *hovered;
-                            cx.notify();
+                            // A paused row shows no hover; the list draws
+                            // again when the pause ends.
+                            if !paused {
+                                cx.notify();
+                            }
                         }
                     })
                 })

@@ -560,6 +560,32 @@ pub fn hover_reveal<T: Styled>(element: T, visible: bool) -> T {
     element.opacity(if visible { 1. } else { 0. })
 }
 
+/// Until when each window's message rows take no hover: a message list
+/// pauses it while it scrolls, so the rows passing under a still pointer do
+/// not light up in turn.
+#[derive(Default)]
+struct RowHoverPause(std::collections::HashMap<gpui_kit::WindowId, web_time::Instant>);
+
+impl gpui_kit::Global for RowHoverPause {}
+
+/// Pauses hover on `window`'s message rows until `until`.
+pub fn pause_row_hover(
+    window: &gpui_kit::Window,
+    until: web_time::Instant,
+    cx: &mut gpui_kit::App,
+) {
+    cx.default_global::<RowHoverPause>()
+        .0
+        .insert(window.window_handle().window_id(), until);
+}
+
+/// Whether hover on `window`'s message rows is paused.
+pub fn row_hover_paused(window: &gpui_kit::Window, cx: &gpui_kit::App) -> bool {
+    cx.try_global::<RowHoverPause>()
+        .and_then(|pause| pause.0.get(&window.window_handle().window_id()))
+        .is_some_and(|until| cx.background_executor().now() < *until)
+}
+
 /// Content shown while the pointer is over the enclosing `.group(name)`
 /// element, with no state and no re-render: opacity 0 at rest, 1 on hover.
 /// Pass `pinned` to keep it visible, as for a selected row's actions.
