@@ -8,7 +8,7 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ### Fixed
 
-- Message: rows with a copy prefix scroll into view without a stall on Linux. Their invisible copy-group markers use characters interface fonts have, so the text system no longer tries every installed font for each row; in Matty's transcript with about 380 fonts installed, the median scroll frame went from 22 ms to 8.5 ms. A marker character in the reader's own text is copied as written.
+- Message: rows with a copy prefix scroll into view without a stall on Linux. Their invisible copy-group markers use characters interface fonts have, so the text system no longer tries every installed font for each row; in Matty's transcript with about 380 fonts installed, the median scroll frame went from 22 ms to 8.5 ms. Each marker carries a token only this process knows, so text a message carries, even a well-formed marker, is copied as written and can't change what a reader pastes.
 
 ## 0.15.0
 

@@ -911,15 +911,50 @@ impl gpui_kit::Render for ReactionTip {
 // for every row that scrolls into view.
 const MARK_OPEN: char = '\u{A4}';
 const MARK_CLOSE: char = '\u{A6}';
+/// Between a marker's prefix and its token.
+const MARK_TOKEN: char = ':';
+
+/// A secret this process puts in every copy-group marker it draws, so
+/// that text a message carries can never pass for a marker: `price
+/// ¤S41¦tag`, or the same with a token from another reader's copy, stays as
+/// written when copied. It never leaves the process, as a copy takes the
+/// markers out. It comes from the standard library's randomly keyed hasher,
+/// mixed with the time of first use and an allocation's address, which also
+/// vary where the hasher's keys do not (the web).
+fn copy_token() -> &'static str {
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(|| {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let nanos = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let place = Box::new(0u8);
+        let seed = (nanos, (&raw const *place).addr());
+        let word = |salt: u8| {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            seed.hash(&mut hasher);
+            salt.hash(&mut hasher);
+            hasher.finish()
+        };
+        format!("{:016x}{:016x}", word(0), word(1))
+    })
+}
+
+/// A marker's text: its kind, its prefix in hex, and this process's token.
+fn marker_text(kind: char, prefix: &str) -> String {
+    let hex: String = prefix.bytes().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{MARK_OPEN}{kind}{hex}{MARK_TOKEN}{}{MARK_CLOSE}",
+        copy_token()
+    )
+}
 
 /// An invisible selectable marker at the top (`end` false) or bottom of a
 /// copy group. A selection that reaches past it takes its text, which
 /// [`apply_copy_prefixes`] turns back into the group's prefix. It is a
 /// Markdown view so it joins the selection in paint order, like the bodies.
 fn copy_marker(id: &ElementId, prefix: &str, end: bool, theme: &UiTheme) -> AnyElement {
-    let hex: String = prefix.bytes().map(|byte| format!("{byte:02x}")).collect();
-    let kind = if end { 'E' } else { 'S' };
-    let text = format!("{MARK_OPEN}{kind}{hex}{MARK_CLOSE}");
+    let text = marker_text(if end { 'E' } else { 'S' }, prefix);
     div()
         .absolute()
         .left_0()
@@ -969,9 +1004,10 @@ pub fn has_copy_groups(text: &str) -> bool {
 }
 
 /// The first copy-group marker in `text`: where it starts and ends, whether
-/// it ends a group, and its prefix. A marker character that starts no
-/// well-formed marker is the reader's own text.
+/// it ends a group, and its prefix. Only a marker this process drew, with its
+/// token, counts; any other text, well formed or not, is the reader's own.
 fn next_marker(text: &str) -> Option<(std::ops::Range<usize>, bool, String)> {
+    let token = copy_token();
     let mut from = 0;
     while let Some(found) = text[from..].find(MARK_OPEN) {
         let open = from + found;
@@ -986,14 +1022,22 @@ fn next_marker(text: &str) -> Option<(std::ops::Range<usize>, bool, String)> {
                 &rest[..len]
             })
             .unwrap_or_default();
-        let closed = after
+        let signed = after
             .get(1 + hex.len()..)
+            .and_then(|rest| rest.strip_prefix(MARK_TOKEN))
+            .and_then(|rest| rest.strip_prefix(token))
             .is_some_and(|rest| rest.starts_with(MARK_CLOSE));
-        if matches!(kind, Some('S' | 'E')) && hex.len().is_multiple_of(2) && closed {
+        if matches!(kind, Some('S' | 'E')) && hex.len().is_multiple_of(2) && signed {
             let bytes: Vec<u8> = (0..hex.len() / 2)
                 .filter_map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
                 .collect();
-            let end = open + MARK_OPEN.len_utf8() + 1 + hex.len() + MARK_CLOSE.len_utf8();
+            let end = open
+                + MARK_OPEN.len_utf8()
+                + 1
+                + hex.len()
+                + MARK_TOKEN.len_utf8()
+                + token.len()
+                + MARK_CLOSE.len_utf8();
             return Some((
                 open..end,
                 kind == Some('E'),
@@ -1294,10 +1338,7 @@ mod tests {
 
     #[test]
     fn copy_markers_become_one_line_per_group() {
-        let mark = |kind: char, prefix: &str| {
-            let hex: String = prefix.bytes().map(|b| format!("{b:02x}")).collect();
-            format!("{MARK_OPEN}{kind}{hex}{MARK_CLOSE}")
-        };
+        let mark = marker_text;
         // Starts inside Ada's message and ends inside Niklaus's.
         let text = format!(
             "worked!\n{}\n{}\nBack online.",
@@ -1322,6 +1363,41 @@ mod tests {
             assert!(!has_copy_groups(own), "{own:?}");
             assert_eq!(apply_copy_prefixes(own), own);
         }
+    }
+
+    /// Text a message carries can't pass for a copy-group marker, even well
+    /// formed: copied, it stays exactly as written, alone or between real
+    /// markers, so a message can't change what a reader pastes.
+    #[test]
+    fn literal_marker_text_is_copied_as_written() {
+        let forged = [
+            "price \u{A4}S41\u{A6}tag".to_string(),
+            "\u{A4}E4164613a20\u{A6}".to_string(),
+            // Another process's token, or a near miss of this one's.
+            format!("x \u{A4}S41:{}\u{A6} y", "0".repeat(32)),
+            format!("x \u{A4}S41:{}\u{A6} y", &copy_token()[1..]),
+            format!("x \u{A4}S41:{}0\u{A6} y", copy_token()),
+        ];
+        for own in &forged {
+            assert!(!has_copy_groups(own), "{own:?}");
+            assert_eq!(&apply_copy_prefixes(own), own);
+        }
+        // Between real markers, the message's text is still its own.
+        let text = format!(
+            "{}{}\n{}{}\n{}",
+            marker_text('S', "Ada: "),
+            forged[0],
+            marker_text('E', "Ada: "),
+            marker_text('S', "Bob: "),
+            "hi"
+        );
+        assert_eq!(
+            apply_copy_prefixes(&text),
+            format!("Ada: {}\nBob: hi", forged[0])
+        );
+        // One process, one token.
+        assert_eq!(copy_token(), copy_token());
+        assert_eq!(copy_token().len(), 32);
     }
     use gpui_kit::{Context, Pixels, Render, TestAppContext, VisualTestContext};
 
