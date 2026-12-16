@@ -1422,9 +1422,11 @@ impl Copy {
 
 /// Whether `selected`, a message's text from its start, is all of `text`,
 /// its whole text as it reads: whether the selection ends where the
-/// message ends, not just on the same words. Only letters and digits are
-/// compared, as formatting renders spaces and marks differently; when the
-/// two differ otherwise, the copy keeps the rendered text.
+/// message ends, not just on the same words. Its letters and digits must
+/// match, and so must its last character, so a selection that stops short
+/// of a closing emoji or mark (`done` of `done ✅`) is not the whole message.
+/// Formatting renders spaces and marks differently, so the rest is not
+/// compared; when the two differ otherwise, the copy keeps the rendered text.
 fn reaches_the_end(selected: &str, text: &str) -> bool {
     let letters = |text: &str| -> Vec<char> {
         text.chars()
@@ -1432,8 +1434,9 @@ fn reaches_the_end(selected: &str, text: &str) -> bool {
             .flat_map(char::to_lowercase)
             .collect()
     };
-    let (selected, text) = (letters(selected), letters(text));
-    !text.is_empty() && selected == text
+    let last = |text: &str| text.trim_end().chars().next_back();
+    let (selected_letters, text_letters) = (letters(selected), letters(text));
+    !text_letters.is_empty() && selected_letters == text_letters && last(selected) == last(text)
 }
 
 /// `text` after a copy's `prefix`, such as `"Ada [12:24]: "`, on the line
@@ -1964,6 +1967,24 @@ mod tests {
                 text: "Release notes posted.\nAsk here.\nRelease notes posted.".into(),
             })
         };
+        // From her name to the last word, short of a closing emoji: only
+        // what was selected.
+        let emoji = |key: &str| {
+            (key == "p1").then(|| CopySource {
+                source: "Ship it, **done** ✅".into(),
+                text: "Ship it, done ✅".into(),
+            })
+        };
+        let to_done = format!("{name}\nShip it, done");
+        assert_eq!(
+            apply_copy_prefixes_with(&to_done, emoji),
+            "Ada [12:24]: Ship it, done"
+        );
+        let to_emoji = format!("{name}\nShip it, done ✅");
+        assert_eq!(
+            apply_copy_prefixes_with(&to_emoji, emoji),
+            "Ada [12:24]: Ship it, **done** ✅"
+        );
         let to_first = format!("{name}\nRelease notes posted.");
         assert_eq!(
             apply_copy_prefixes_with(&to_first, repeats),

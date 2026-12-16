@@ -223,6 +223,56 @@ fn a_selection_that_stops_on_repeated_words_copies_only_them(cx: &mut TestAppCon
     );
 }
 
+/// A selection from a message's name that stops before its closing emoji
+/// copies only what it took, not the whole source.
+#[gpui_kit::test]
+fn a_selection_that_stops_before_a_closing_emoji_copies_only_its_text(cx: &mut TestAppContext) {
+    cx.update(gpuicn::init);
+    cx.update(|cx| {
+        gpuicn::message::set_copy_sources(cx, |key, _| {
+            (key == "post").then(|| gpuicn::message::CopySource {
+                source: "Ship it, **done**\n\n✅".into(),
+                text: "Ship it, done\n✅".into(),
+            })
+        })
+    });
+    let body = Rc::new(RefCell::new(None));
+    let sink = body.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| MarkdownPost {
+        source: "Ship it, **done**\n\n✅",
+        body: sink,
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let frame = body.borrow().expect("the body is drawn");
+    let name = gpui_kit::point(frame.left() + px(2.), frame.top() - px(8.));
+    // Beside the first paragraph, short of the emoji below it.
+    let first_end = gpui_kit::point(frame.right() - px(3.), frame.top() + px(8.));
+    cx.simulate_mouse_down(
+        name,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    for at in [
+        gpui_kit::point(frame.left() + px(20.), first_end.y),
+        first_end,
+    ] {
+        cx.simulate_mouse_move(
+            at,
+            Some(gpui_kit::MouseButton::Left),
+            gpui_kit::Modifiers::default(),
+        );
+    }
+    cx.simulate_mouse_up(
+        first_end,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::default(),
+    );
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(gpuicn::markdown::copy_selection);
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("Arya [10:42]: Ship it, done"));
+}
+
 struct ClickPost {
     opened: Rc<std::cell::Cell<usize>>,
     body: Rc<RefCell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
