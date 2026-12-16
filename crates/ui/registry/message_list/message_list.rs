@@ -262,6 +262,15 @@ impl ScrollbarModel {
             top += height;
             next = index + 1;
         }
+        // Past the last row, as when a drag's frozen estimate is taller than
+        // the rows turned out to be: the end of the last row.
+        if next > last {
+            let height = self.row_height(last, average);
+            return ListOffset {
+                item_ix: last,
+                offset_in_item: height.min(scrolled - (top - height)).max(px(0.)),
+            };
+        }
         let rows = ((scrolled - top) / average).max(0.).floor() as usize;
         let item_ix = (next + rows).min(last);
         ListOffset {
@@ -1233,6 +1242,92 @@ mod tests {
         );
         let largest = moved.iter().copied().fold(0., f32::max);
         assert!(largest <= 7.5, "largest step {largest}px: {moved:?}");
+    }
+
+    /// Past the end of the measured rows, as when a drag's frozen estimate
+    /// is taller than the rows turned out to be, the position is the end of
+    /// the last row.
+    #[test]
+    fn a_position_past_the_last_row_is_the_end_of_it() {
+        let mut model = ScrollbarModel {
+            count: 3,
+            ..ScrollbarModel::default()
+        };
+        for (index, height) in [(0, px(40.)), (1, px(60.)), (2, px(30.))] {
+            model.heights.insert(index, height);
+            model.height_sum += height;
+        }
+        let average = model.average_row_height().unwrap();
+        for scrolled in [px(130.), px(131.), px(500.)] {
+            assert_eq!(
+                model.offset_at(scrolled, average),
+                ListOffset {
+                    item_ix: 2,
+                    offset_in_item: px(30.),
+                },
+                "{scrolled:?}"
+            );
+        }
+        // Within the rows it is as before.
+        assert_eq!(
+            model.offset_at(px(50.), average),
+            ListOffset {
+                item_ix: 1,
+                offset_in_item: px(10.),
+            }
+        );
+    }
+
+    struct Bottom {
+        state: Entity<MessageListState>,
+        scrollbar: MessageListScrollbar,
+    }
+    impl Render for Bottom {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).h(px(400.)).child(
+                MessageList::new("bottom", &self.state, |index, _, _| {
+                    div()
+                        .h(px(varied_height(index)))
+                        .child(format!("Row {index}"))
+                })
+                .scrollbar_handle(&self.scrollbar),
+            )
+        }
+    }
+
+    /// In a bottom-aligned list, a thumb dragged up through short rows, back
+    /// to the tail and a little up again without letting go lands on a row,
+    /// though the estimate it froze at the start is taller than the rows.
+    #[gpui_kit::test]
+    fn reversing_a_drag_at_the_tail_lands_on_a_row(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let scrollbar = MessageListScrollbar::new();
+        let handle = scrollbar.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| Bottom {
+            state: cx.new(|cx| {
+                MessageListState::new(ROWS, cx).with_alignment(gpui_kit::ListAlignment::Bottom)
+            }),
+            scrollbar: handle,
+        });
+        draw(cx);
+        draw(cx);
+        scrollbar.start_drag();
+        let tail = scrolled_px(&scrollbar);
+        let mut grabbed = tail;
+        for _ in 0..60 {
+            grabbed -= px(7.);
+            scrollbar.set_offset(point(px(0.), -grabbed));
+            draw(cx);
+        }
+        // Back to the tail, past it, then a little up, still held.
+        for offset in [tail, tail + px(40.), tail - px(3.), tail - px(9.)] {
+            scrollbar.set_offset(point(px(0.), -offset));
+            draw(cx);
+            let top = cx.update(|_, cx| view.read(cx).state.read(cx).logical_scroll_top());
+            assert!(top.item_ix <= ROWS, "{top:?}");
+        }
+        scrollbar.end_drag();
+        draw(cx);
     }
 
     struct Detached {
