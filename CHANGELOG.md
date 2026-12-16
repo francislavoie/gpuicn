@@ -8,7 +8,7 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ### Fixed
 
-- Resizable: the panes take their asked sizes in the frame the group first shows and in the frame after a resize, instead of both starting at their minimum size (or the old extent) and moving a frame later.
+- Resizable: the panes take their asked sizes in the frame the group first shows and in the frame after a resize, instead of both starting at their minimum size (or the old extent) and moving a frame later. Once the group has measured itself it draws again if the handle's limits changed, so the handle moves without waiting for another redraw, and the second pane stops at its maximum, across and down.
 - Resizable: the handle takes 1px of the layout and draws the separator line itself, as shadcn's `ResizableHandle` does, so the group's background no longer shows in a strip on either side of the line. Its 8px hit area (focus, keys, hover, grip) lies over the panes' edges and paints after them.
 
 ## 0.15.0

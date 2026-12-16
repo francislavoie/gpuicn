@@ -348,13 +348,15 @@ impl RenderOnce for Resizable {
                     .child(gpui_kit::deferred(handle)),
             )
             .child(
+                // The rest of the space, but no more than the pane's limit:
+                // past it the group leaves the space empty.
                 div()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(horizontal, |el| el.h_full())
-                    .when(!horizontal, |el| el.w_full())
+                    .when(horizontal, |el| el.h_full().max_w(px(second_limits.max)))
+                    .when(!horizontal, |el| el.w_full().max_h(px(second_limits.max)))
                     .child(self.second),
             );
         div()
@@ -367,14 +369,16 @@ impl RenderOnce for Resizable {
             .child(
                 canvas(
                     move |bounds, _, cx| {
-                        // Draw again only when the first pane's size, which
-                        // the measured extent clamps, differs from the one
-                        // just laid out.
-                        let (first, _, _, _) =
+                        // Draw again only when what the measured extent
+                        // gives differs from what was just laid out: the
+                        // first pane's size, or the limits the handle moves
+                        // within, which before the first measure are the
+                        // asked size alone and leave the handle still.
+                        let (first, _, measured_low, measured_high) =
                             geometry(extent(axis, bounds), preferred, first_limits, second_limits);
                         measure_state.update(cx, |state, cx| {
                             state.bounds = bounds;
-                            if first != first_size {
+                            if (first, measured_low, measured_high) != (first_size, low, high) {
                                 cx.notify();
                             }
                         });
@@ -555,6 +559,135 @@ mod interaction_tests {
             "pane widths after the resize, frame by frame: {:?}",
             widths.borrow()
         );
+    }
+
+    /// Counts the frames the group draws in, and the handle's limits in
+    /// the last one, as its keyboard End reaches them.
+    struct Limits {
+        frames: Rc<std::cell::Cell<usize>>,
+    }
+    impl Render for Limits {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let frames = self.frames.clone();
+            div().w(px(700.)).h(px(300.)).child(
+                Resizable::new("test.split", "Resize test", px(200.))
+                    .first(
+                        canvas(move |_, _, _| frames.set(frames.get() + 1), |_, _, _, _| {})
+                            .size_full(),
+                    )
+                    .second(div())
+                    .first_limits(PaneLimits::new(px(160.), px(400.)))
+                    .second_limits(PaneLimits::new(px(240.), px(800.))),
+            )
+        }
+    }
+
+    /// The first frame knows only the asked size, so its handle moves within
+    /// nothing. Once the group has measured itself it draws again with the
+    /// real limits, though the first pane keeps its width, rather than
+    /// leaving the handle still until something else draws.
+    #[test]
+    fn the_group_draws_again_once_it_knows_its_limits() {
+        let dispatcher = gpui_kit::TestDispatcher::new(0);
+        let mut cx = TestAppContext::build(dispatcher.clone(), None);
+        cx.update(|cx| UiTheme::set(cx, UiTheme::neutral_light()));
+        let frames = Rc::new(std::cell::Cell::new(0));
+        let counted = frames.clone();
+        let _window = cx.add_window(move |_, _| Limits { frames: counted });
+        // The window's first frame, and whatever it asks to draw.
+        cx.run_until_parked();
+        assert_eq!(frames.get(), 2, "the measured limits drew a second frame");
+        // And no more: the second frame laid out what it measured.
+        cx.run_until_parked();
+        assert_eq!(frames.get(), 2);
+    }
+
+    /// With the measured limits, the keyboard moves the handle across them.
+    #[test]
+    fn the_handle_moves_within_the_measured_limits() {
+        let dispatcher = gpui_kit::TestDispatcher::new(0);
+        let mut cx = TestAppContext::build(dispatcher.clone(), None);
+        cx.update(|cx| UiTheme::set(cx, UiTheme::neutral_light()));
+        let window = cx.add_window(|_, _| View {
+            size: px(200.),
+            escaped: false,
+        });
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), &cx);
+        let handle = visual.debug_bounds("resizable-handle").unwrap();
+        visual.simulate_click(handle.center(), Modifiers::default());
+        visual.simulate_keystrokes("end");
+        assert_eq!(
+            cx.read_window(&window, |view, cx| view.read(cx).size)
+                .unwrap(),
+            px(400.),
+            "End moves to the first pane's measured maximum"
+        );
+    }
+
+    /// Splits a `width` × `height` group with a 400px first pane, noting
+    /// each pane's rendered bounds.
+    struct Wide {
+        vertical: bool,
+        bounds: Rc<std::cell::RefCell<[Bounds<Pixels>; 2]>>,
+    }
+    impl Render for Wide {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pane = |slot: usize, bounds: Rc<std::cell::RefCell<[Bounds<Pixels>; 2]>>| {
+                canvas(
+                    move |pane, _, _| bounds.borrow_mut()[slot] = pane,
+                    |_, _, _, _| {},
+                )
+                .size_full()
+            };
+            let group = Resizable::new("test.split", "Resize test", px(400.))
+                .first(pane(0, self.bounds.clone()))
+                .second(pane(1, self.bounds.clone()))
+                .first_limits(PaneLimits::new(px(160.), px(400.)))
+                .second_limits(PaneLimits::new(px(240.), px(800.)));
+            let group = if self.vertical {
+                group.vertical()
+            } else {
+                group
+            };
+            div().size(px(2000.)).child(group)
+        }
+    }
+
+    /// In a group with more room than both panes' maximums, the second
+    /// pane stops at its maximum, across and down, in the first frame and
+    /// after.
+    #[test]
+    fn the_second_pane_never_passes_its_maximum() {
+        for vertical in [false, true] {
+            let dispatcher = gpui_kit::TestDispatcher::new(0);
+            let mut cx = TestAppContext::build(dispatcher.clone(), None);
+            cx.update(|cx| UiTheme::set(cx, UiTheme::neutral_light()));
+            let bounds = Rc::new(std::cell::RefCell::new([Bounds::default(); 2]));
+            let noted = bounds.clone();
+            let window = cx.add_window(move |_, _| Wide {
+                vertical,
+                bounds: noted,
+            });
+            let along = |bounds: Bounds<Pixels>| {
+                if vertical {
+                    bounds.size.height
+                } else {
+                    bounds.size.width
+                }
+            };
+            for frame in 0..2 {
+                cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+                let [first, second] = *bounds.borrow();
+                assert_eq!(along(first), px(400.), "vertical {vertical}, frame {frame}");
+                assert_eq!(
+                    along(second),
+                    px(800.),
+                    "vertical {vertical}, frame {frame}"
+                );
+            }
+        }
     }
 
     #[test]
