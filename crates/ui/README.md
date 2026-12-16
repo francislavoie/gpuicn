@@ -17,7 +17,7 @@ Add the crate next to the GPUI Kit version it pins:
 
 ```toml
 [dependencies]
-gpuicn = "=0.15.0"
+gpuicn = "=0.15.1"
 gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
 ```
 
@@ -118,7 +118,7 @@ On macOS, install Xcode's Metal toolchain.
 ## Let the CLI set it up
 
 ```sh
-cargo install gpuicn-cli --version 0.15.0 --locked
+cargo install gpuicn-cli --version 0.15.1 --locked
 gpuicn new my-app --crate
 ```
 
@@ -134,7 +134,7 @@ stay `ui::…` either way.
 
 | gpuicn | GPUI Kit | GPUI | gpui-icons | Rust |
 | --- | --- | --- | --- | --- |
-| 0.15.0 | 1.0.0 | 0.3.0 | 0.11.0 | 1.100 |
+| 0.15.1 | 1.0.0 | 0.3.0 | 0.11.0 | 1.100 |
 
 gpuicn follows each GPUI Kit minor release with a gpuicn minor release; patch
 releases add things or fix them. Keep the `gpuicn` and `gpui-kit` pins
