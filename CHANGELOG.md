@@ -13,6 +13,7 @@ Notable changes to gpuicn. Detailed notes for each release are in
 - Message: rows with a copy prefix scroll into view without a stall on Linux. Their invisible copy-group markers use characters interface fonts have, so the text system no longer tries every installed font for each row; in Matty's transcript with about 380 fonts installed, the median scroll frame went from 22 ms to 8.5 ms. Each marker carries a token only this process knows, so text a message carries, even a well-formed marker, is copied as written and can't change what a reader pastes.
 - Resizable: the panes take their asked sizes in the frame the group first shows and in the frame after a resize, instead of both starting at their minimum size (or the old extent) and moving a frame later. Once the group has measured itself it draws again if the handle's limits changed, so the handle moves without waiting for another redraw, and the second pane stops at its maximum, across and down.
 - Resizable: the handle takes 1px of the layout and draws the separator line itself, as shadcn's `ResizableHandle` does, so the group's background no longer shows in a strip on either side of the line. Its 8px hit area (focus, keys, hover, grip) lies over the panes' edges and paints after them.
+- Message: a press on a button of the action bar, such as `...`, that moves a pixel or two before it is let go no longer hides the bar until release; it stays a click on that button. A press let go outside the row no longer counts toward a later click on it.
 
 ## 0.15.0
 

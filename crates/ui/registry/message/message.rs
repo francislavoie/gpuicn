@@ -753,13 +753,46 @@ impl RenderOnce for Message {
                 // A press on a control in the row (a button, a link card, a
                 // reaction, "Show more") is that control's: it claims the
                 // press, and the row leaves the click to it.
+                //
+                // The row tracks its own press rather than take `on_click`:
+                // GPUI reports an element with a click under way unhovered
+                // once the pointer moves, so a press on the action bar's
+                // `...` that moved a pixel hid the bar it was on.
+                let pressed = window
+                    .use_keyed_state((self.id.clone(), "press"), cx, |_, _| {
+                        Rc::new(std::cell::RefCell::new(None::<gpui_kit::MouseDownEvent>))
+                    })
+                    .read(cx)
+                    .clone();
                 row.capture_any_mouse_down(|_, _, cx| press::reset(cx))
-                    .on_click(move |event, window, cx| {
-                        if is_plain_click(event)
+                    .on_mouse_down(MouseButton::Left, {
+                        let pressed = pressed.clone();
+                        move |event, _, _| *pressed.borrow_mut() = Some(event.clone())
+                    })
+                    // A press that ends outside the row, or a later press
+                    // outside it, is not the start of the row's click: a
+                    // release inside near where it began must not open it.
+                    .on_mouse_up_out(MouseButton::Left, {
+                        let pressed = pressed.clone();
+                        move |_, _, _| *pressed.borrow_mut() = None
+                    })
+                    .on_mouse_down_out({
+                        let pressed = pressed.clone();
+                        move |_, _, _| *pressed.borrow_mut() = None
+                    })
+                    .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                        let Some(down) = pressed.borrow_mut().take() else {
+                            return;
+                        };
+                        let click = ClickEvent::Mouse(gpui_kit::MouseClickEvent {
+                            down,
+                            up: event.clone(),
+                        });
+                        if is_plain_click(&click)
                             && (!press::claimed(cx) || blank_press.get())
                             && !TextSelection::has_selection(window, cx)
                         {
-                            handler(event, window, cx)
+                            handler(&click, window, cx)
                         }
                     })
             })
@@ -1530,6 +1563,41 @@ mod tests {
         }
     }
 
+    /// A press on the row that is let go outside it leaves nothing behind:
+    /// a later press just outside the row's edge, let go inside it near
+    /// where the first press began, does not open the row.
+    #[gpui_kit::test]
+    fn a_press_released_outside_the_row_does_not_open_it_later(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+        cx.update(super::super::theme::init);
+        let clicks = Rc::new(std::cell::Cell::new(0));
+        let probe = clicks.clone();
+        let window = cx.add_window(move |_, _| RowClickProbe(probe));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = cx.debug_bounds("row").expect("row drew");
+        let body = gpui_kit::point(row.left() + px(300.), row.top() + px(20.));
+        let away = gpui_kit::point(body.x, row.bottom() + px(60.));
+        let just_outside = gpui_kit::point(body.x, row.bottom() + px(1.));
+        let near_first = gpui_kit::point(body.x + px(1.), body.y);
+
+        cx.simulate_mouse_down(body, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_down(just_outside, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(near_first, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            clicks.get(),
+            0,
+            "a release inside opened the row from a stale press"
+        );
+
+        // The row still opens on a plain click.
+        cx.simulate_click(body, Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+    }
+
     struct ControlInBodyProbe(Rc<std::cell::Cell<usize>>, Rc<std::cell::Cell<usize>>);
 
     impl Render for ControlInBodyProbe {
@@ -1682,6 +1750,78 @@ mod tests {
         assert!(
             cx.debug_bounds("bar-b").is_some(),
             "the bar stays under the pointer"
+        );
+    }
+
+    struct PressOnBarProbe(Rc<std::cell::Cell<usize>>, Rc<std::cell::Cell<usize>>);
+
+    impl Render for PressOnBarProbe {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let (opened, menu) = (self.0.clone(), self.1.clone());
+            div().w(px(600.)).pt(px(40.)).child(
+                div().debug_selector(|| "row".into()).child(
+                    Message::new("a")
+                        .author("Arya")
+                        .child("Hello")
+                        .on_click(move |_, _, _| opened.set(opened.get() + 1))
+                        .actions_with(move |_, _| {
+                            let menu = menu.clone();
+                            div()
+                                .debug_selector(|| "more".into())
+                                .child(
+                                    Button::new("more")
+                                        .label("...")
+                                        .on_click(move |_, _, _| menu.set(menu.get() + 1)),
+                                )
+                                .into_any_element()
+                        }),
+                ),
+            )
+        }
+    }
+
+    /// A press on a button of the action bar that moves a few pixels before
+    /// it is let go stays a click on that button, and the bar stays shown
+    /// throughout; the row does not open.
+    #[gpui_kit::test]
+    fn a_press_on_the_action_bar_that_moves_keeps_the_bar(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+        cx.update(super::super::theme::init);
+        let (opened, menu) = (
+            Rc::new(std::cell::Cell::new(0)),
+            Rc::new(std::cell::Cell::new(0)),
+        );
+        let window = cx.add_window({
+            let (opened, menu) = (opened.clone(), menu.clone());
+            move |_, _| PressOnBarProbe(opened, menu)
+        });
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = cx.debug_bounds("row").expect("row drew");
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let more = cx
+            .debug_bounds("more")
+            .expect("the hovered row shows its bar");
+        cx.simulate_mouse_move(more.center(), None, Modifiers::default());
+        cx.simulate_mouse_down(more.center(), MouseButton::Left, Modifiers::default());
+        for step in [1., 2., 3.] {
+            let at = more.center() + gpui_kit::point(px(step), px(step / 2.));
+            cx.simulate_mouse_move(at, Some(MouseButton::Left), Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(
+                cx.debug_bounds("more").is_some(),
+                "the bar hid {step}px into the press"
+            );
+        }
+        let at = more.center() + gpui_kit::point(px(3.), px(1.5));
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(menu.get(), 1, "the button took its click");
+        assert_eq!(opened.get(), 0, "the row opened");
+        assert!(
+            cx.debug_bounds("more").is_some(),
+            "the bar hid after the click"
         );
     }
 
