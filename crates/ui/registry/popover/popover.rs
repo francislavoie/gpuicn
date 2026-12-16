@@ -8,7 +8,9 @@ use super::{
         primitives::{dismiss, focus, surface},
     },
 };
-use gpui_kit::base::{Align, Button, ElementExt as _, POPUP_PRIORITY, Placement, Positioner};
+use gpui_kit::base::{
+    Align, Button, ElementExt as _, POPUP_PRIORITY, Placement, Positioner, TestSupportExt as _,
+};
 pub use gpui_kit::base::{Popover, PopoverState};
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Div, ElementId, FocusHandle, FontWeight,
@@ -105,7 +107,7 @@ pub struct HoverPopover {
     style: StyleRefinement,
 }
 
-/// Create a hover popover whose trigger is named `label`, such as "Priya Nair, online".
+/// Create a hover popover whose trigger and dialog share `label`, such as "Priya Nair, online".
 pub fn hover_popover(id: impl Into<ElementId>, label: impl Into<SharedString>) -> HoverPopover {
     HoverPopover {
         id: id.into(),
@@ -379,7 +381,7 @@ impl RenderOnce for HoverPopover {
             let trigger = Button::new((self.id.clone(), "trigger"))
                 .track_focus(&focus)
                 .tab_stop(true)
-                .accessibility_label(self.label)
+                .accessibility_label(self.label.clone())
                 .aria_expanded(open)
                 .map(|button| match self.trigger_style {
                     Some(style) => style(button),
@@ -438,7 +440,9 @@ impl RenderOnce for HoverPopover {
                 true
             })
             .id((self.id.clone(), "content"))
+            .test_support()
             .role(Role::Dialog)
+            .when(!passive, |popup| popup.aria_label(self.label))
             .tab_group()
             .track_focus(&content_focus)
             .font_family(t.fonts.body.clone())
@@ -725,10 +729,10 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("card").is_some(), "Enter opens it");
         cx.update(|window, _| {
-            assert_eq!(
-                window.find_by_label("Priya Nair, online").focused(),
-                Some(false)
-            );
+            let dialogs = window.find_all_by_role(Role::Dialog);
+            assert_eq!(dialogs.len(), 1);
+            assert_eq!(dialogs[0].label(), Some("Priya Nair, online"));
+            assert_eq!(dialogs[0].focused(), Some(true));
         });
         // Opened by the keyboard, it stays open when the pointer moves away.
         let elsewhere = cx.debug_bounds("elsewhere").unwrap();
