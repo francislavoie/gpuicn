@@ -86,3 +86,8 @@ updated. An existing branch must match exactly. A conflicting fix is
 left intact for review. This path cannot authorize a Matty release.
 
 The canary and release checks run Matty’s GPUI preparation script when present in the selected Matty checkout. The library itself continues to use stock GPUI.
+
+If GitHub cannot assign a hosted release app builder, Recover release runner
+retries that job and its dependants once on the original commit. It requires a
+capacity annotation, no started steps, no other failed job and unchanged main.
+It never retries crate publication or a user cancellation.

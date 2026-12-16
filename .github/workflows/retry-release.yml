@@ -1,0 +1,51 @@
+name: Recover release runner
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  recover:
+    # No checkout, artifacts or contributor-controlled commands. Never dispatch
+    # another release. Reuse the existing job's exact source and build inputs.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.path == '.github/workflows/release.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      contains(fromJSON('["push","workflow_dispatch"]'), github.event.workflow_run.event)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Retry one unassigned hosted build and its dependants
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          api="$repo/actions/runs/$RUN"
+          jobs=$(gh api "$api/attempts/1/jobs?per_page=100")
+          job=$(jq -r '
+            select(.total_count == (.jobs | length)) |
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")] |
+            select(length == 1) | .[0] |
+            select(.conclusion == "cancelled" or .conclusion == "failure") |
+            select((.runner_name // "") == "" and (.steps | length) == 0) |
+            select(.name == "apps / macos" or (.name | startswith("apps / linux ("))) |
+            .id' <<<"$jobs")
+          [[ -n "$job" ]] || exit 0
+          gh api "$repo/check-runs/$job/annotations" | jq -e '
+            any(.[]; .message | startswith("The job was not acquired by Runner of type hosted"))' >/dev/null || exit 0
+          [[ "$(gh api "$repo/commits/main" --jq .sha)" == "$SHA" ]] || exit 0
+          gh api "$api" | jq -e --arg sha "$SHA" '
+            .run_attempt == 1 and .conclusion == "failure" and .head_sha == $sha' >/dev/null || exit 0
+          gh api -X POST "$repo/actions/jobs/$job/rerun"
