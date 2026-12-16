@@ -588,7 +588,13 @@ pub fn erase(element: impl IntoElement) -> AnyElement {
 /// keeps both from happening, so a click on a button inside a clickable row
 /// is the button's alone and pressing it never starts a selection.
 pub mod press {
-    use gpui_kit::{App, InteractiveElement, MouseButton, base::GlobalState};
+    use gpui_kit::{App, Global, InteractiveElement, MouseButton, base::GlobalState};
+
+    /// Set while the current press belongs to a control that drags with it.
+    #[derive(Default)]
+    struct DragClaim(bool);
+
+    impl Global for DragClaim {}
 
     /// Claims every left press on `element` for it.
     pub fn claim<T: InteractiveElement>(element: T) -> T {
@@ -607,12 +613,36 @@ pub mod press {
         cx.has_global::<GlobalState>() && GlobalState::is_text_selection_suppressed(cx)
     }
 
+    /// Claims every left press on `element` for a drag of its own, such as a
+    /// custom resize handle or a reorderable chip: a window drag area around
+    /// it then never moves the window from that press. Controls that move
+    /// focus on a press, and drags started with `on_drag`, are left alone
+    /// already; this is for a [`claim`]ed control that drags by hand.
+    pub fn claim_drag<T: InteractiveElement>(element: T) -> T {
+        element.on_mouse_down(MouseButton::Left, |_, _, cx| claim_drag_now(cx))
+    }
+
+    /// Claims the current press for a drag of its own, from inside a
+    /// mouse-down handler. See [`claim_drag`].
+    pub fn claim_drag_now(cx: &mut App) {
+        claim_now(cx);
+        cx.set_global(DragClaim(true));
+    }
+
+    /// Whether a control claimed the current press for a drag of its own.
+    pub fn drag_claimed(cx: &App) -> bool {
+        cx.try_global::<DragClaim>().is_some_and(|claim| claim.0)
+    }
+
     /// Forgets the last press's claim. Call it in the capture phase of a
     /// container's mouse down, so a claim never outlives its press in a
     /// window without a selection root (which does this itself).
     pub fn reset(cx: &mut App) {
         if cx.has_global::<GlobalState>() {
             GlobalState::reset_text_selection_suppression(cx);
+        }
+        if drag_claimed(cx) {
+            cx.set_global(DragClaim(false));
         }
     }
 }

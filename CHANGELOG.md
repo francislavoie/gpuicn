@@ -13,12 +13,14 @@ Notable changes to gpuicn. Detailed notes for each release are in
   emoji large over its `:name:`, in the same tooltip as a reaction chip's
   (`message::emoji_tooltip`). An emoji drawn as its alt text, such as
   `![🎉](emoji:tada)`, is named too. Off by default.
+- Title Bar: `press::claim_drag(element)`, `press::claim_drag_now(cx)` and `press::drag_claimed(cx)` in `theme::primitives`, for a claimed control that drags by hand inside a window drag area, so its press never moves the window. Also `WINDOW_DRAG_THRESHOLD`.
 
 ### Fixed
 
 - Tooltip: an anchored tooltip hides when the pointer leaves the window straight from its trigger, instead of staying up until the pointer comes back.
 - Toggle: a pressed `ToggleVariant::Sidebar` toggle keeps its fill under the pointer, as a selected `SidebarItem` does, so an app's own pressed colors no longer turn into the hover fill with the pressed icon color on it.
 - Lightbox: a click on the backdrop beside a zoomed image closes the viewer, as it does at fit; before, any zoom turned the whole stage into a pan area and only Escape or the close button closed it. A press that moves more than 4px still pans.
+- Title Bar: a `window_drag_area` (and `TitleBar`) moves the window only once the pointer has gone 4px from the press, so a click on a button inside that wobbles a pixel stays the button's click. A double-click on a control no longer zooms the window, and a right-click on one no longer opens the Linux window menu. Text fields, sliders, resize handles and `on_drag` sources inside keep their drags.
 
 ## 0.14.3
 
