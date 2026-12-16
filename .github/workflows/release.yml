@@ -29,12 +29,15 @@ env:
 
 jobs:
   plan:
+    if: github.ref == 'refs/heads/main' && github.repository == 'karyalabs/gpuicn'
     runs-on: ubuntu-latest
     outputs:
       release: ${{ steps.plan.outputs.release }}
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
       sha: ${{ steps.plan.outputs.sha }}
+      matty_base: ${{ steps.plan.outputs.matty_base }}
+      planned: ${{ steps.plan.outputs.planned }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,7 +68,26 @@ jobs:
             echo "Finishing $tag from ${tagged:0:7}, where it was tagged."
             sha="$tagged"
           fi
+          # Read the release commit itself, including when finishing an earlier tag.
+          if [ "$sha" != "$(git rev-parse HEAD)" ]; then
+            git fetch --depth=1 origin "$sha"
+          fi
+          marker="$(git log -1 --format=%B "$sha" | grep '^Matty-Base:' || true)"
+          planned=false
+          if [[ -n "$marker" ]]; then
+            [[ "$marker" =~ ^Matty-Base:\ ([0-9a-f]{40})$ ]] || {
+              echo "::error::Expected exactly one Matty-Base trailer with a full commit SHA"
+              exit 1
+            }
+            matty_base="${BASH_REMATCH[1]}"
+            planned=true
+          else
+            matty_base="$(git ls-remote --exit-code https://github.com/karyalabs/matty.git refs/heads/master | cut -f1)"
+          fi
+          [[ "$matty_base" =~ ^[0-9a-f]{40}$ ]] || exit 1
           {
+            echo "matty_base=$matty_base"
+            echo "planned=$planned"
             echo "version=$version"
             echo "tag=$tag"
             echo "sha=$sha"
@@ -79,6 +101,9 @@ jobs:
           echo "release=true" >> "$GITHUB_OUTPUT"
 
   ci:
+    permissions:
+      contents: read
+      pull-requests: read
     needs: plan
     if: needs.plan.outputs.release == 'true'
     uses: ./.github/workflows/ci.yml
@@ -90,8 +115,47 @@ jobs:
     with:
       ref: ${{ needs.plan.outputs.sha }}
 
+  matty:
+    name: Matty first-use and new-message journeys
+    needs: [plan, ci]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: gpuicn
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: karyalabs/matty
+          ref: ${{ needs.plan.outputs.matty_base }}
+          path: matty
+          persist-credentials: false
+      - uses: karyalabs/.github/actions/gpui-deps@v1
+        with:
+          extra: dbus-daemon
+      - uses: karyalabs/.github/actions/rust-toolchain@v1
+        with:
+          file: matty/rust-toolchain.toml
+      - name: Verify and test the exact consumer and candidate
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          BASE: ${{ needs.plan.outputs.matty_base }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          test "$(git -C matty rev-parse HEAD)" = "$BASE"
+          test "$(git -C gpuicn rev-parse HEAD)" = "$SHA"
+          python3 gpuicn/scripts/matty-consumer.py matty "$VERSION" --candidate
+          cd matty
+          cargo test --locked -p matty-app --test first_minutes --test new_message
+
   tag:
-    needs: [plan, verify]
+    needs: [plan, verify, matty]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -100,7 +164,7 @@ jobs:
       # The release bot pushes the tag: GITHUB_TOKEN may not push a ref
       # whose new commits change a workflow file (0.9.13 failed this way).
       - id: bot
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.KARYA_BOT_APP_ID }}
           private-key: ${{ secrets.KARYA_BOT_PRIVATE_KEY }}
@@ -197,18 +261,24 @@ jobs:
         run: |
           (cd screenshots && zip -qr "../dist/catalog-screenshots-$TAG.zip" .)
           ls -l dist
-          # A draft left by a failed run may hold stray files; nobody can see
-          # it yet, so start it again. The tag stays.
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then
-            gh release delete "$TAG" --yes
-          fi
-          if gh release view "$TAG" > /dev/null 2>&1; then
+          # Resume only a private draft. Never replace a public asset.
+          [[ "$(git rev-parse HEAD)" == "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" ]]
+          if gh release view "$TAG" --json isDraft --jq .isDraft > existing; then
+            if [[ "$(cat existing)" != true ]]; then
+              echo "Already public. Leaving existing downloads intact."
+              exit 0
+            fi
             gh release upload "$TAG" dist/* --clobber
           else
-            # A draft stays hidden until every download is attached.
             gh release create "$TAG" dist/* --draft --verify-tag \
               --title "gpuicn $TAG" --notes-file "docs/releases/$TAG.md"
           fi
+          api=$(gh release view "$TAG" --json apiUrl --jq .apiUrl)
+          gh api "$api" > draft.json
+          jq -e --arg tag "$TAG" '.draft and .tag_name == $tag and
+            (.assets | length > 0) and all(.assets[]; .state == "uploaded" and .size > 0)' draft.json
+          jq -r '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' draft.json | sort > uploaded
+          (cd dist && sha256sum -- *) | sort | diff -u uploaded -
           gh release edit "$TAG" --draft=false --latest
 
   deploy:
@@ -221,16 +291,101 @@ jobs:
       site_ref: main
     secrets: inherit
 
-  # Matty's own CI checks the new version in the pull request this opens.
-  bump-matty:
-    needs: [plan, crates]
+  wake-matty:
+    needs: [plan, github-release]
+    if: needs.plan.outputs.planned == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 3
     steps:
-      - uses: karyalabs/.github/actions/bump-downstream@v1
+      - id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          repository: karyalabs/matty
-          crate: gpuicn
-          version: ${{ needs.plan.outputs.version }}
           app-id: ${{ secrets.KARYA_BOT_APP_ID }}
           private-key: ${{ secrets.KARYA_BOT_PRIVATE_KEY }}
+          owner: karyalabs
+          repositories: matty
+          permission-contents: write
+      - env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: gh api repos/karyalabs/matty/dispatches -f event_type=gpuicn-published
+
+  # Planned releases use the controller's exact pin PR instead.
+  bump-matty:
+    needs: [plan, crates]
+    if: needs.plan.outputs.planned == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BASE: ${{ needs.plan.outputs.matty_base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: gpuicn
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: karyalabs/matty
+          ref: ${{ needs.plan.outputs.matty_base }}
+          path: matty
+          persist-credentials: false
+      - uses: karyalabs/.github/actions/rust-toolchain@v1
+        with:
+          file: matty/rust-toolchain.toml
+      - id: pin
+        run: |
+          python3 gpuicn/scripts/matty-consumer.py matty "$VERSION"
+          if ! git -C matty diff --quiet; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - id: bot
+        if: steps.pin.outputs.changed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KARYA_BOT_APP_ID }}
+          private-key: ${{ secrets.KARYA_BOT_PRIVATE_KEY }}
+          owner: karyalabs
+          repositories: matty
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open the pin pull request without overwriting existing work
+        if: steps.pin.outputs.changed == 'true'
+        working-directory: matty
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          APP_SLUG: ${{ steps.bot.outputs.app-slug }}
+          GH_REPO: karyalabs/matty
+        run: |
+          set -euo pipefail
+          branch="bump/gpuicn-$VERSION"
+          gh auth setup-git
+          git add -- Cargo.toml Cargo.lock docs/PINS.md
+          git diff --cached --check
+          git diff --exit-code
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            git fetch --depth=1 origin "refs/heads/$branch"
+            git diff --cached --exit-code FETCH_HEAD
+          else
+            bot_id="$(gh api "/users/$APP_SLUG%5Bbot%5D" --jq .id)"
+            git config user.name "$APP_SLUG[bot]"
+            git config user.email "$bot_id+$APP_SLUG[bot]@users.noreply.github.com"
+            git commit -m "Update gpuicn to $VERSION"
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          url="$(gh pr list --head "$branch" --base master --state open --json url --jq '.[0].url // ""')"
+          if [[ -z "$url" ]]; then
+            url="$(gh pr create --draft --base master --head "$branch" --title "Update gpuicn to $VERSION" \
+              --body "## What changed
+
+          Update the exact gpuicn pin from Matty commit $BASE to [v$VERSION](https://github.com/karyalabs/gpuicn/releases/tag/v$VERSION).
+
+          ## Screenshots
+
+          Not applicable. Dependency metadata only.
+
+          ## How it was tested
+
+          The release workflow tested first_minutes and new_message against the local candidate and verified the published checksum. Matty CI checks the registry pin.")"
+          fi
+          echo "::notice::Bump pull request: $url"

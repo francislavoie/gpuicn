@@ -36,7 +36,9 @@ jobs:
         with:
           repository: karyalabs/matty
           crates: gpuicn
-          command: cargo check --workspace --all-targets
+          command: |
+            if [[ -f scripts/prepare-gpui.py ]]; then python3 scripts/prepare-gpui.py; fi
+            cargo check --workspace --all-targets
       - name: Report a break on main
         if: failure() && github.event_name != 'pull_request'
         env:

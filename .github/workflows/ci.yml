@@ -150,7 +150,61 @@ jobs:
     needs: [rust, linux, wasm]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
+      # A release plan authorizes one generated commit on a particular
+      # parent. Check both the live PR and GitHub's candidate, even when
+      # the only change is a version bump. No checkout or PR scripts.
+      - name: Verify the release train base and tree
+        if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'train/'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eo pipefail
+          reject() { echo "::error::$1. Regenerate the release plan before merging."; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            [[ "$GITHUB_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)- ]] ||
+              reject "Unrecognized merge queue ref"
+            PR="${BASH_REMATCH[1]}"
+          fi
+          repo="repos/$GITHUB_REPOSITORY"
+          pull=$(gh api "$repo/pulls/$PR")
+          branch=$(jq -er '.head.ref' <<<"$pull")
+          if [[ "$GITHUB_EVENT_NAME" == merge_group && "$branch" != train/* ]]; then
+            exit 0
+          fi
+          [[ "$branch" =~ ^train/(gpuicn)/([0-9a-f]{40})/([0-9a-f]{40})/[0-9a-f]{64}$ ]] ||
+            reject "Malformed release train branch"
+          base="${BASH_REMATCH[2]}" tree="${BASH_REMATCH[3]}"
+          plan=$(gh api "repos/karyalabs/matty/contents/plan.json?ref=release-train-state" --jq .content | base64 -d)
+          [[ "$(jq -er .digest <<<"$plan")" == "${branch##*/}" ]] || reject "Inactive release plan"
+          head=$(jq -er '.head.sha' <<<"$pull")
+          [[ "$BASE" == "$base" && "$head" =~ ^[0-9a-f]{40}$ ]] || reject "Stale base or head"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg base "$base" '
+            .state == "open" and .head.repo.full_name == $repo and
+            .base.ref == "main" and .base.sha == $base
+          ' <<<"$pull" >/dev/null || reject "Release PR changed repository or base"
+          single=$(jq -cn --arg base "$base" '[$base]')
+          parents="$single"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$GITHUB_HEAD_REF" == "$branch" && "$HEAD" == "$head" ]] || reject "Release PR changed"
+            parents=$(jq -cn --arg base "$base" --arg head "$head" '[$base, $head]')
+          fi
+          # Both repositories squash in the queue. PR test merges have
+          # one extra parent, the generated head. Compare in order.
+          verify_commit() {
+            gh api "$repo/git/commits/$1" |
+              jq -e --arg sha "$1" --arg tree "$tree" --argjson parents "$2" '
+                .sha == $sha and .tree.sha == $tree and [.parents[].sha] == $parents
+              ' >/dev/null || reject "Unexpected parent or tree for $1"
+          }
+          verify_commit "$head" "$single"
+          verify_commit "$GITHUB_SHA" "$parents"
       - env:
           RESULTS: ${{ needs.rust.result }} ${{ needs.linux.result }} ${{ needs.wasm.result }}
         run: |

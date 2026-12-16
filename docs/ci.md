@@ -56,3 +56,33 @@ On a self-hosted runner the checkout keeps `target/` so builds stay warm, and
 `scripts/ci/prepare-workspace` clears everything else a previous job left.
 `scripts/ci/apt-install` installs GPUI's Linux libraries only when one is
 missing, so the Linux runner needs them preinstalled.
+
+## Event-driven handoff to Matty
+
+Use the [review queue](review-events.md) for ordinary PRs. For a coordinated
+release, start the [release train in Matty](https://github.com/karyalabs/matty/blob/master/docs/release-pipeline.md).
+Merge this support before enabling the two-repository path. Leave release
+notes under `## Unreleased` and keep the exact GPUI stack compatible.
+
+The generated release PR carries a `Matty-Base` trailer for the reviewed
+consumer commit. Keep the squash message configured to include PR bodies.
+Both PR CI and the merge queue validate the generated branch, parent and
+tree against the active plan. A base change requires another preview.
+The ordinary compile canary still covers development. Before tagging, a
+GitHub-hosted job runs Matty's first-minutes and new-message tests with a
+local path dependency on the exact release candidate. It runs alongside
+the existing release checks without an installation token. Failure blocks
+the tag and publication.
+
+After the crates and GitHub release are public, the Karya App sends a
+`gpuicn-published` event to Matty. The message contains no version,
+commands or credentials. Matty reads the approved plan and checks the tag
+and registry itself. If delivery fails, rerun just that job or select
+**Resume** in Matty. Never unpublish a crate to replay the handoff.
+
+A standalone release still works. It tests the current Matty master,
+then opens a draft pin PR with the registry checksum and documentation
+updated. An existing branch must match exactly. A conflicting fix is
+left intact for review. This path cannot authorize a Matty release.
+
+The canary and release checks run Matty’s GPUI preparation script when present in the selected Matty checkout. The library itself continues to use stock GPUI.
