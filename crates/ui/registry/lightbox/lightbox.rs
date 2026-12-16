@@ -29,6 +29,9 @@ const BAR: f32 = 14.;
 const MARGIN_X: Pixels = px(72.);
 /// Space kept clear above and below a fitted image.
 const MARGIN_Y: Pixels = px(24.);
+/// How far the pointer may move between press and release for the press to
+/// still count as a click rather than a drag.
+const CLICK_SLOP: Pixels = px(4.);
 
 /// One image in a lightbox.
 #[derive(Clone)]
@@ -89,6 +92,10 @@ pub struct LightboxState {
     press_inside: bool,
     /// The pointer went down on the backdrop around the image.
     backdrop_press: bool,
+    /// Where the current press went down, and whether it has since moved
+    /// far enough to be a drag rather than a click.
+    press_origin: Option<Point<Pixels>>,
+    dragged: bool,
     /// Closes the lightbox from a click on the backdrop.
     dialog: Option<DialogHandle>,
 }
@@ -108,6 +115,8 @@ impl LightboxState {
             fit: point(px(800.), px(600.)),
             press_inside: false,
             backdrop_press: false,
+            press_origin: None,
+            dragged: false,
             dialog: None,
         }
     }
@@ -241,9 +250,37 @@ impl LightboxState {
     }
 
     /// Whether a click at the end of this press should close the viewer:
-    /// it started on the backdrop around a fitted image.
+    /// it started on the backdrop around the image and didn't drag. A drag
+    /// from the backdrop pans a zoomed image instead.
     fn take_backdrop_click(&mut self) -> bool {
-        std::mem::take(&mut self.backdrop_press) && self.zoom <= 1.
+        self.press_origin = None;
+        std::mem::take(&mut self.backdrop_press) && !std::mem::take(&mut self.dragged)
+    }
+
+    /// Starts a press at `position`, on the backdrop unless the image or a
+    /// control marked it first; a zoomed image starts panning from there.
+    fn press(&mut self, position: Point<Pixels>) {
+        self.backdrop_press = !std::mem::take(&mut self.press_inside);
+        self.press_origin = Some(position);
+        self.dragged = false;
+        if self.zoom > 1. {
+            self.drag = Some(position);
+        }
+    }
+
+    /// Follows the pointer while the button is held: pans a zoomed image,
+    /// and turns the press into a drag once it moves past the click slop.
+    fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(origin) = self.press_origin {
+            let moved = position - origin;
+            if moved.x.abs().max(moved.y.abs()) > CLICK_SLOP {
+                self.dragged = true;
+            }
+        }
+        if let Some(last) = self.drag {
+            self.drag = Some(position);
+            self.pan_by(position - last, cx);
+        }
     }
 
     /// Handles a key press: Left and Right change images, `+`, `-` and `0`
@@ -335,24 +372,25 @@ impl Render for LightboxState {
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui_kit::MouseDownEvent, _, cx| {
                     // The image and the controls mark their presses first.
-                    this.backdrop_press = !std::mem::take(&mut this.press_inside);
-                    if this.zoom > 1. {
-                        this.drag = Some(event.position);
+                    this.press(event.position);
+                    if this.drag.is_some() {
                         cx.notify();
                     }
                 }),
             )
             .on_mouse_move(
                 cx.listener(|this, event: &gpui_kit::MouseMoveEvent, _, cx| {
-                    if let Some(last) = this.drag {
-                        if event.pressed_button != Some(MouseButton::Left) {
-                            this.drag = None;
-                            cx.notify();
-                            return;
-                        }
-                        this.drag = Some(event.position);
-                        this.pan_by(event.position - last, cx);
+                    if this.press_origin.is_none() && this.drag.is_none() {
+                        return;
                     }
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.press_origin = None;
+                        if this.drag.take().is_some() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    this.drag_to(event.position, cx);
                 }),
             )
             .on_mouse_up(
@@ -370,8 +408,8 @@ impl Render for LightboxState {
             }))
             .on_click(
                 cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
-                    // A click on the dark area around a fitted image closes the
-                    // viewer, as in every image viewer.
+                    // A click on the dark area around the image closes the
+                    // viewer, as in every image viewer, zoomed or not.
                     if this.take_backdrop_click() {
                         if let Some(dialog) = this.dialog.clone() {
                             dialog.close(window, cx);
@@ -719,16 +757,66 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn only_a_press_on_the_backdrop_of_a_fitted_image_closes(cx: &mut TestAppContext) {
+    fn a_press_on_the_backdrop_closes_unless_it_drags(cx: &mut TestAppContext) {
         let state = cx.new(|_| LightboxState::new([LightboxImage::new("a.png", "a.png")]));
         state.update(cx, |state, cx| {
-            state.backdrop_press = true;
+            state.press(point(px(10.), px(10.)));
             assert!(state.take_backdrop_click());
             // A click without a new backdrop press doesn't close.
             assert!(!state.take_backdrop_click());
+            // Zoomed, a click beside the image still closes.
             state.set_zoom(2., cx);
-            state.backdrop_press = true;
+            state.press(point(px(10.), px(10.)));
+            state.drag_to(point(px(12.), px(11.)), cx);
+            assert!(state.take_backdrop_click());
+            // A drag from there pans instead.
+            state.press(point(px(10.), px(10.)));
+            state.drag_to(point(px(40.), px(10.)), cx);
+            assert!(!state.take_backdrop_click());
+            // A press on the image never closes.
+            state.press_inside = true;
+            state.press(point(px(400.), px(300.)));
             assert!(!state.take_backdrop_click());
         });
+    }
+
+    #[gpui_kit::test]
+    fn clicking_beside_a_zoomed_image_closes_it(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+        cx.update(super::super::theme::init);
+        let (app, cx) = cx.add_window_view(|_, cx| App {
+            handle: super::DialogHandle::new(false),
+            state: cx.new(|_| {
+                LightboxState::new([LightboxImage::new("a.png", "a.png").dimensions(100, 100)])
+            }),
+            marked: false,
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            let handle = app.read(cx).handle.clone();
+            handle.open(window, cx);
+        });
+        cx.run_until_parked();
+        let state = app.read_with(cx, |app, _| app.state.clone());
+        state.update(cx, |state, cx| state.set_zoom(2., cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let open = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            app.read_with(cx, |app, _| app.handle.is_open())
+        };
+        // The zoomed image is 200 px square in the middle of the stage.
+        let center = point(viewport.width / 2., viewport.height / 2.);
+        let beside = point(px(20.), viewport.height - px(20.));
+        cx.simulate_click(center, Modifiers::none());
+        assert!(open(cx), "a click on the image keeps it open");
+        cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
+        let moved = beside + point(px(60.), px(0.));
+        cx.simulate_mouse_move(moved, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::none());
+        assert!(open(cx), "a drag beside the image keeps it open");
+        cx.simulate_click(beside, Modifiers::none());
+        assert!(!open(cx), "a click beside the zoomed image closes it");
     }
 }

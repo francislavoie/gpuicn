@@ -18,6 +18,7 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 - Tooltip: an anchored tooltip hides when the pointer leaves the window straight from its trigger, instead of staying up until the pointer comes back.
 - Toggle: a pressed `ToggleVariant::Sidebar` toggle keeps its fill under the pointer, as a selected `SidebarItem` does, so an app's own pressed colors no longer turn into the hover fill with the pressed icon color on it.
+- Lightbox: a click on the backdrop beside a zoomed image closes the viewer, as it does at fit; before, any zoom turned the whole stage into a pan area and only Escape or the close button closed it. A press that moves more than 4px still pans.
 
 ## 0.14.3
 
