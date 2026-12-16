@@ -6,6 +6,23 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+### Added
+
+- Menu: a panel is at most `MENU_MAX_HEIGHT` (560px at the default spacing)
+  tall, or `MenuState::max_height`, and scrolls past it, so a long menu no
+  longer runs the height of a tall window; the cap grows with the theme's
+  spacing. A fade a row tall over the top or bottom edge shows there is more
+  to scroll to, from the first frame, and a row picked with the keyboard
+  scrolls into view.
+- Menu: `MenuState::compact()` keeps rows with an icon at 32px and tightens
+  the gap around separators, for long menus such as a chat message's.
+- Menu: `MenuState::consume_dismissing_press()` lets a left press outside
+  the menu only close it, so it does not also click what is under it; a
+  right press, or a press on another menu's trigger, still reaches it.
+- Button: `Button::opens_menu()`, and `press::opens_menu()` for any element,
+  mark a menu trigger, so a press on it that closes another menu opens its
+  own in the same click. A `Menu` button is one already.
+
 ### Fixed
 
 - Message List: dragging the scrollbar thumb scrolls the transcript by pixels, as far as the thumb moves, instead of jumping a whole message at a time and sometimes back. A click on the track still goes to that point of the transcript. Dragging up through rows not seen yet moves the content one way only, by those rows' real heights, which the scrollbar now reads from the rows the list lays out above and below the viewport. A drag held past the end of the rows, as when the estimate frozen at its start is taller than the rows turned out to be, stops at the last row.

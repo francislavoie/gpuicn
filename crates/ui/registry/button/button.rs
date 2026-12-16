@@ -124,6 +124,7 @@ pub struct Button {
     on_click: Option<ButtonClickHandler>,
     style_with: Option<ButtonStyleHandler>,
     tint: Option<Rgba>,
+    opens_menu: bool,
     children: Vec<AnyElement>,
 }
 
@@ -140,6 +141,7 @@ impl Button {
             on_click: None,
             style_with: None,
             tint: None,
+            opens_menu: false,
             children: Vec::new(),
         }
     }
@@ -185,6 +187,13 @@ impl Button {
         self
     }
 
+    /// Marks the button as one that opens a menu: a press on it that closes
+    /// another menu still reaches it, so it opens its own in the same click.
+    pub fn opens_menu(mut self) -> Self {
+        self.opens_menu = true;
+        self
+    }
+
     /// Fills the button with one app-chosen color, such as an integration's
     /// `#3f51b5`. Hover moves the fill toward the text, and the text is the
     /// theme's foreground or background, whichever reads better on the fill,
@@ -226,6 +235,9 @@ impl RenderOnce for Button {
         }
         if !self.disabled {
             root = super::theme::primitives::press::claim(root);
+        }
+        if self.opens_menu {
+            root = super::theme::primitives::press::opens_menu(root);
         }
         if let Some(handler) = self.on_click {
             root = root.on_click(move |event, window, cx| handler(event, window, cx));
