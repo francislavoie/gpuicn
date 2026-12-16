@@ -694,24 +694,30 @@ impl Render for MenuState {
                 .flex_col()
                 .debug_selector(move || format!("menu-popup-{depth}"))
                 .map(|popup| surface::menu(popup, &t))
-                .on_mouse_down_out(cx.listener(
-                    |this, event: &gpui_kit::MouseDownEvent, window, cx| {
-                        if !this.anchor.contains(&event.position)
-                            && !this
-                                .popup_bounds
-                                .iter()
-                                .any(|b| b.contains(&event.position))
-                        {
-                            this.close(false, window, cx);
-                            if this.consume_dismissing_press
-                                && event.button == MouseButton::Left
-                                && !press::take_menu_trigger(event.position, cx)
+                // One listener for the whole tree, on the root panel: a
+                // press outside every panel is handled once, however many
+                // submenus are open.
+                .when(depth == 0, |popup| {
+                    popup.on_mouse_down_out(cx.listener(
+                        |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                            if this.open
+                                && !this.anchor.contains(&event.position)
+                                && !this
+                                    .popup_bounds
+                                    .iter()
+                                    .any(|b| b.contains(&event.position))
                             {
-                                cx.stop_propagation();
+                                this.close(false, window, cx);
+                                if this.consume_dismissing_press
+                                    && event.button == MouseButton::Left
+                                    && !press::take_menu_trigger(event.position, cx)
+                                {
+                                    cx.stop_propagation();
+                                }
                             }
-                        }
-                    },
-                ));
+                        },
+                    ))
+                });
             for (index, item) in items.into_iter().enumerate() {
                 if item.separator {
                     list = list.child(
@@ -1366,7 +1372,14 @@ mod tests {
         cx.add_window_view(move |_, cx| {
             let menu = |cx: &mut App| {
                 cx.new(|cx| {
-                    MenuState::new([MenuItem::new("copy", "Copy")], cx).consume_dismissing_press()
+                    MenuState::new(
+                        [
+                            MenuItem::new("copy", "Copy"),
+                            MenuItem::submenu("share", "Share", [MenuItem::new("mail", "Mail")]),
+                        ],
+                        cx,
+                    )
+                    .consume_dismissing_press()
                 })
             };
             Underneath {
@@ -1378,7 +1391,8 @@ mod tests {
     }
 
     /// A press on another menu's trigger closes the open menu and opens
-    /// that one in the same click; a second press on it closes it.
+    /// that one in the same click; a second press on it closes it. The same
+    /// with a submenu open: the press is handled once for the whole menu.
     #[gpui_kit::test]
     fn a_press_on_another_trigger_moves_to_its_menu(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::test::TestQueryExt as _;
@@ -1386,13 +1400,19 @@ mod tests {
         let (view, cx) = underneath(cx, Rc::default());
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| {
-            let state = view.read(cx).state.clone();
-            state.update(cx, |menu, cx| {
-                menu.open_at(Some(gpui_kit::point(px(500.), px(20.))), window, cx)
+        let open_first = |submenu: bool, cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| {
+                let state = view.read(cx).state.clone();
+                state.update(cx, |menu, cx| {
+                    menu.open_at(Some(gpui_kit::point(px(500.), px(20.))), window, cx);
+                    if submenu {
+                        menu.open_submenu(0, 1, cx);
+                    }
+                });
             });
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        open_first(false, cx);
         let open = |cx: &mut gpui_kit::VisualTestContext| {
             view.read_with(cx, |view, cx| {
                 (view.state.read(cx).is_open(), view.other.read(cx).is_open())
@@ -1405,6 +1425,15 @@ mod tests {
         cx.simulate_click(more, gpui_kit::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(open(cx), (false, false), "a second press closes it");
+
+        open_first(true, cx);
+        assert!(
+            cx.debug_bounds("menu-popup-1").is_some(),
+            "its submenu is open"
+        );
+        cx.simulate_click(more, gpui_kit::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(open(cx), (false, true), "the press moved past the submenu");
     }
 
     /// A menu taller than its cap scrolls inside it, fades the edge that has
