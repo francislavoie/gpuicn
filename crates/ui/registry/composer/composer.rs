@@ -15,7 +15,7 @@ use gpui_kit::{
     Anchor, AnchoredPositionMode, AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context,
     ElementId, Entity, EntityInputHandler as _, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, Keystroke, ParentElement, Pixels, Point, Render,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
     Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
 };
 
@@ -237,6 +237,7 @@ pub struct ComposerState {
     on_paste: Option<PasteHandler>,
     leading: Option<SuggestionSlot>,
     max_rows: usize,
+    placeholder_color: Option<Rgba>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -304,6 +305,7 @@ impl ComposerState {
             on_paste: None,
             leading: None,
             max_rows,
+            placeholder_color: None,
             _subscriptions: subscriptions,
         }
     }
@@ -372,6 +374,15 @@ impl ComposerState {
         self.input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx)
         });
+    }
+
+    /// Draws the placeholder in `color` rather than the theme's muted
+    /// foreground, or in that again with `None`.
+    pub fn set_placeholder_color(&mut self, color: Option<Rgba>, cx: &mut Context<Self>) {
+        if self.placeholder_color != color {
+            self.placeholder_color = color;
+            cx.notify();
+        }
     }
 
     /// Sets the characters that open autocomplete. Defaults to `@ ~ : /`.
@@ -719,6 +730,9 @@ impl Render for ComposerState {
             .misspellings(&self.misspellings)
             .aria_label(locale::text(cx, UiText::Message))
             .bordered(false)
+            .when_some(self.placeholder_color, |textarea, color| {
+                textarea.placeholder_color(color)
+            })
             .min_h(px(0.))
             .px(text_inset(&theme).x)
             .py(text_inset(&theme).y)

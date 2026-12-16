@@ -6,6 +6,10 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+### Added
+
+- Input, Composer: `Textarea::placeholder_color(color)` and `ComposerState::set_placeholder_color(Some(color))` draw a field's placeholder in its own color instead of the theme's muted foreground, for a hint that should recede further, such as a chat composer's.
+
 ### Fixed
 
 - Tooltip: an anchored tooltip hides when the pointer leaves the window straight from its trigger, instead of staying up until the pointer comes back.

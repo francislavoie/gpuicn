@@ -20,7 +20,7 @@ use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::{
     App, ClipboardItem, ContentMask, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
     UnderlineStyle, Window, canvas, point, prelude::FluentBuilder as _, px,
 };
 
@@ -51,6 +51,7 @@ pub struct Textarea {
     bordered: bool,
     paste_handler: Option<PasteHandler>,
     misspellings: Option<Entity<Misspellings>>,
+    placeholder_color: Option<Rgba>,
 }
 
 /// Replaces a misspelled range with a suggestion in one undoable edit.
@@ -434,7 +435,15 @@ impl Textarea {
             bordered: true,
             paste_handler: None,
             misspellings: None,
+            placeholder_color: None,
         }
+    }
+    /// Draws the placeholder in `color` instead of the theme's muted
+    /// foreground, for a field whose hint should recede further, such as a
+    /// chat composer's.
+    pub fn placeholder_color(mut self, color: impl Into<Rgba>) -> Self {
+        self.placeholder_color = Some(color.into());
+        self
     }
     /// Underlines the ranges in `misspellings` with a wavy destructive line
     /// and adds its spelling items, then Cut, Copy, Paste and Select All, to
@@ -584,6 +593,7 @@ impl RenderOnce for Input {
             invalid: self.invalid,
             bordered: self.bordered,
             paste_handler: self.paste_handler,
+            placeholder_color: None,
         };
         let root = core
             .render("input", self.state, &theme, window, cx)
@@ -603,6 +613,7 @@ impl RenderOnce for Textarea {
             invalid: self.invalid,
             bordered: self.bordered,
             paste_handler: self.paste_handler,
+            placeholder_color: self.placeholder_color,
         };
         let input = self.state.clone();
         let root = core
@@ -696,6 +707,8 @@ pub struct InputCore {
     pub invalid: bool,
     pub bordered: bool,
     pub paste_handler: Option<PasteHandler>,
+    /// Overrides the placeholder's color, the editor's muted foreground.
+    pub placeholder_color: Option<Rgba>,
 }
 
 impl InputCore {
@@ -713,6 +726,16 @@ impl InputCore {
         }
     }
 
+    /// This field's editor colors: the theme's, with its own placeholder
+    /// color if it has one.
+    fn field_editor_style(&self, theme: &UiTheme) -> InputEditorStyle {
+        let mut style = Self::editor_style(theme);
+        if let Some(color) = self.placeholder_color {
+            style.muted_foreground = color.into();
+        }
+        style
+    }
+
     #[doc(hidden)]
     pub fn render<M: InputModeKind>(
         self,
@@ -722,7 +745,7 @@ impl InputCore {
         window: &mut Window,
         cx: &mut App,
     ) -> InputBase {
-        let editor_style = Self::editor_style(theme);
+        let editor_style = self.field_editor_style(theme);
         let direction = theme.direction;
         // Every input gets Cut, Copy, Paste and Select All on a right-click;
         // a textarea with misspellings replaces this with its own menu.
@@ -944,6 +967,34 @@ mod tests {
                 assert_eq!(value(visual), "text");
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_placeholder_color_replaces_only_the_muted_foreground(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        cx.update(|cx| {
+            let theme = UiTheme::read(cx).clone();
+            let core = |placeholder_color| InputCore {
+                label: None,
+                disabled: false,
+                read_only: false,
+                invalid: false,
+                bordered: true,
+                paste_handler: None,
+                placeholder_color,
+            };
+            let plain = core(None).field_editor_style(&theme);
+            assert_eq!(
+                plain.muted_foreground,
+                gpui_kit::Hsla::from(theme.colors.muted_foreground)
+            );
+
+            let hint = gpui_kit::rgba(0x8a8f98ff);
+            let own = core(Some(hint)).field_editor_style(&theme);
+            assert_eq!(own.muted_foreground, gpui_kit::Hsla::from(hint));
+            assert_eq!(own.foreground, plain.foreground);
+            assert_eq!(own.caret, plain.caret);
+        });
     }
 }
 
