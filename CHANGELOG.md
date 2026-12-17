@@ -8,6 +8,7 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ### Added
 
+- Lightbox: `LightboxState::set_context_menu(|index, image, window, cx| items)` opens the app's menu, such as Copy image or Save image as, on a right-click on the image shown. gpuicn adds no entries of its own, an empty list shows no menu, and a right-click never closes the viewer. Without it nothing changes.
 - Collapsible: `ShowMore::divider_button()` shows Show more and Show less as Mattermost does, an outlined button with its chevron centred on a rule across the content's width. The whole row, at least 32px tall, takes the click and hovers as one. The default toggle is unchanged.
 
 ### Changed
