@@ -1696,6 +1696,16 @@
           "target": "~/src/ui/modal_focus.rs"
         },
         {
+          "path": "registry/kbd/kbd.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/kbd.rs"
+        },
+        {
+          "path": "registry/menu/menu.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/menu.rs"
+        },
+        {
           "path": "registry/lightbox/lightbox.rs",
           "type": "registry:file",
           "target": "~/src/ui/lightbox.rs"

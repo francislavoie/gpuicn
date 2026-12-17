@@ -6,7 +6,7 @@
 
 use gpui_icons::{LucideIcon, lucide};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, ImageSource,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, ImageSource,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement as _,
     Pixels, Point, Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled,
     StyledImage as _, Window, div, hsla, point, prelude::FluentBuilder as _, px, size,
@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use super::button::{Button, ButtonSize, ButtonVariant};
 use super::dialog::{Dialog, DialogHandle, modal_focus};
+use super::menu::{Menu, MenuItem, MenuState};
 use super::theme::{
     UiText, UiTheme,
     locale::{self, DirectionalStyled as _},
@@ -98,6 +99,22 @@ pub struct LightboxState {
     dragged: bool,
     /// Closes the lightbox from a click on the backdrop.
     dialog: Option<DialogHandle>,
+    /// The image's right-click menu, when the application gives one.
+    context_menu: Option<ContextMenu>,
+    /// The viewer was open at the last render, so a newly opened one
+    /// moves keyboard focus to the picture once.
+    open: bool,
+}
+
+/// The entries an application offers on a right-click on the image: it
+/// gets the image's index and the image.
+type ContextItems =
+    std::rc::Rc<dyn Fn(usize, &LightboxImage, &mut Window, &mut App) -> Vec<MenuItem>>;
+
+/// A lightbox's right-click menu: its state and what fills it.
+struct ContextMenu {
+    state: Entity<MenuState>,
+    items: ContextItems,
 }
 
 impl EventEmitter<LightboxEvent> for LightboxState {}
@@ -118,6 +135,8 @@ impl LightboxState {
             press_origin: None,
             dragged: false,
             dialog: None,
+            context_menu: None,
+            open: false,
         }
     }
 
@@ -131,6 +150,47 @@ impl LightboxState {
     ) {
         self.images = images.into_iter().collect();
         self.show(index, cx);
+    }
+
+    /// Opens a menu on a right-click on the image, with the entries `items`
+    /// returns for it, such as Copy image or Save image as. `items` gets the
+    /// image's index and the image; an empty list shows no menu. A
+    /// right-click never closes the viewer or counts as a click beside the
+    /// image.
+    pub fn set_context_menu(
+        &mut self,
+        items: impl Fn(usize, &LightboxImage, &mut Window, &mut App) -> Vec<MenuItem> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = Some(ContextMenu {
+            state: cx.new(|cx| MenuState::new([], cx)),
+            items: std::rc::Rc::new(items),
+        });
+    }
+
+    /// Fills the context menu with the application's entries for the
+    /// image shown, just before it opens from the pointer or the keyboard.
+    /// The application's callback runs outside the lightbox's update, so it
+    /// may read the lightbox.
+    fn fill_context_menu(lightbox: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let this = lightbox.read(cx);
+        let (Some(menu), Some(image)) = (&this.context_menu, this.current()) else {
+            return;
+        };
+        let (state, items, index, image) = (
+            menu.state.clone(),
+            menu.items.clone(),
+            this.index,
+            image.clone(),
+        );
+        let items = items(index, &image, window, cx);
+        state.update(cx, |state, cx| state.set_items(items, cx));
+    }
+
+    /// The image's right-click menu, when [`set_context_menu`](Self::set_context_menu)
+    /// gave one.
+    pub fn context_menu_state(&self) -> Option<&Entity<MenuState>> {
+        self.context_menu.as_ref().map(|menu| &menu.state)
     }
 
     /// The images.
@@ -153,6 +213,10 @@ impl LightboxState {
         let index = index.min(self.images.len().saturating_sub(1));
         let changed = index != self.index;
         self.index = index;
+        if changed && let Some(menu) = &self.context_menu {
+            // The last image's entries never act on this one.
+            menu.state.update(cx, |state, cx| state.set_items([], cx));
+        }
         self.reset_zoom(cx);
         if changed {
             cx.emit(LightboxEvent::Change(index));
@@ -358,7 +422,27 @@ impl Render for LightboxState {
         div()
             .id((id.clone(), "stage"))
             .relative()
-            .capture_any_mouse_down(|_, _, cx| super::theme::primitives::press::reset(cx))
+            .capture_any_mouse_down({
+                let lightbox = cx.entity();
+                move |event, window, cx| {
+                    super::theme::primitives::press::reset(cx);
+                    // Before the picture's context area opens its menu.
+                    if event.button == MouseButton::Right {
+                        Self::fill_context_menu(&lightbox, window, cx);
+                    }
+                }
+            })
+            // Shift+F10 on the focused picture opens the menu too: fill it
+            // first, for the image shown now.
+            .capture_key_down({
+                let lightbox = cx.entity();
+                move |event, window, cx| {
+                    let keystroke = &event.keystroke;
+                    if keystroke.key == "f10" && keystroke.modifiers.shift {
+                        Self::fill_context_menu(&lightbox, window, cx);
+                    }
+                }
+            })
             .w(self.stage.x)
             .h(self.stage.y)
             .overflow_hidden()
@@ -437,23 +521,43 @@ impl Render for LightboxState {
             .when_some(current.clone(), |stage, image| {
                 let width = self.fit.x * zoom;
                 let height = self.fit.y * zoom;
-                stage.child(
-                    div()
-                        .absolute()
-                        .left((self.stage.x - width) / 2. + self.pan.x)
-                        .top((self.stage.y - height) / 2. + self.pan.y)
-                        .w(width)
-                        .h(height)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, _| this.press_inside = true),
-                        )
-                        .child(
-                            super::theme::primitives::image(image.source)
-                                .size_full()
-                                .object_fit(ObjectFit::Contain),
-                        ),
-                )
+                let (left, top) = (
+                    (self.stage.x - width) / 2. + self.pan.x,
+                    (self.stage.y - height) / 2. + self.pan.y,
+                );
+                let picture = div()
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.press_inside = true),
+                    )
+                    .child(
+                        super::theme::primitives::image(image.source.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    );
+                match &self.context_menu {
+                    // The menu's area is the picture; the stage fills it for
+                    // the image shown just before it opens.
+                    Some(menu) => stage.child(
+                        Menu::new(&menu.state, image.name.clone())
+                            .context_area(picture)
+                            .absolute()
+                            .left(left)
+                            .top(top)
+                            .w(width)
+                            .h(height),
+                    ),
+                    None => stage.child(
+                        div()
+                            .absolute()
+                            .left(left)
+                            .top(top)
+                            .w(width)
+                            .h(height)
+                            .child(picture),
+                    ),
+                }
             })
             .when(count > 1, |stage| {
                 stage
@@ -488,7 +592,9 @@ impl Render for LightboxState {
 /// Keep it mounted while closed, like `dialog`. Toolbar `actions` render
 /// before the close button, such as a download or open-in-browser button.
 /// Escape, the close button and a click on the dark area around the image
-/// close it; focus returns to where it was.
+/// close it; focus returns to where it was. Opening it focuses the picture
+/// when it has a context menu, so Shift+F10 opens that menu at once; Tab
+/// stays inside the viewer.
 pub fn lightbox(
     id: impl Into<ElementId>,
     handle: &DialogHandle,
@@ -501,6 +607,20 @@ pub fn lightbox(
     let theme = UiTheme::read(cx).clone();
     let open = handle.is_open();
     let focus = modal_focus::prepare(id.clone(), open, window, cx);
+    let scope = modal_focus::ModalFocus::new(id.clone());
+    // A newly opened viewer puts focus on the picture, inside the popup, so
+    // closing it still returns focus to where it was.
+    let picture = state.update(cx, |state, cx| {
+        let opened = open && !state.open;
+        state.open = open;
+        opened
+            .then_some(state.context_menu.as_ref())
+            .flatten()
+            .map(|menu| menu.state.read(cx).trigger_focus())
+    });
+    if let Some(picture) = picture {
+        picture.focus(window, cx);
+    }
     let name = state
         .read(cx)
         .current()
@@ -615,7 +735,7 @@ pub fn lightbox(
     let key_state = state.clone();
     // Escape is an action in the lightbox's own key context, so an app's
     // Escape shortcut around it doesn't swallow the key.
-    let popup = dismiss::on_escape(div(), move |window, cx| {
+    let popup = dismiss::on_escape(scope.trap(div(), true), move |window, cx| {
         escape.close(window, cx);
         true
     })
@@ -635,6 +755,8 @@ pub fn lightbox(
     .flex_col()
     .font_family(theme.fonts.body.clone())
     .text_size(theme.text(14.))
+    .child(scope.boundary(false))
+    .child(scope.boundary(true))
     .child(top)
     .child(state.clone());
     Dialog::new(cx)
@@ -815,6 +937,141 @@ mod tests {
             });
         }
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The application's menu opens on a right-click on the image and, from
+    /// the keyboard, on Shift+F10 as soon as the viewer opens, always
+    /// filled for the image shown: a right-click doesn't close the viewer or
+    /// count as a click beside the image, and after a right-click on one
+    /// image, the next image's Shift+F10 offers and runs that image's
+    /// entries. Tab goes round the viewer's controls and back to the picture
+    /// without leaving the viewer.
+    #[gpui_kit::test]
+    fn the_apps_menu_opens_for_the_image_shown_from_pointer_and_keyboard(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, test::TestQueryExt as _,
+        };
+        use std::{cell::RefCell, rc::Rc};
+        cx.update(super::super::theme::init);
+        let (app, cx) = cx.add_window_view(|_, cx| App {
+            handle: super::DialogHandle::new(false),
+            state: cx.new(|_| {
+                LightboxState::new(
+                    ["a.png", "b.png"]
+                        .map(|name| LightboxImage::new(name, name).dimensions(100, 100)),
+                )
+            }),
+            marked: false,
+        });
+        let copied: Rc<RefCell<Vec<String>>> = Rc::default();
+        let state = app.read_with(cx, |app, _| app.state.clone());
+        {
+            let copied = copied.clone();
+            state.update(cx, move |state, cx| {
+                state.set_context_menu(
+                    move |index, image, _, _| {
+                        let (copied, name) = (copied.clone(), image.name.to_string());
+                        vec![
+                            super::MenuItem::new(("copy", index), format!("Copy {name}"))
+                                .on_click(move |_, _, _| copied.borrow_mut().push(name.clone())),
+                        ]
+                    },
+                    cx,
+                )
+            });
+        }
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            let handle = app.read(cx).handle.clone();
+            handle.open(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let menu = state.read_with(cx, |state, _| state.context_menu_state().cloned().unwrap());
+        let is_open =
+            |cx: &mut gpui_kit::VisualTestContext| menu.read_with(cx, |menu, _| menu.is_open());
+        let shown = |cx: &mut gpui_kit::VisualTestContext, label: &str| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.update(|window, _| window.find_all_by_label(label).len()) > 0
+        };
+        let picture = menu.read_with(cx, |menu, _| menu.trigger_focus());
+        let on_picture = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, _| picture.is_focused(window))
+        };
+        assert!(on_picture(cx), "opening the viewer focuses the picture");
+
+        // Shift+F10 right after opening: the menu has a's entries.
+        cx.simulate_keystrokes("shift-f10");
+        assert!(
+            is_open(cx) && shown(cx, "Copy a.png"),
+            "Shift+F10 opens a's menu"
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+        assert!(
+            app.read_with(cx, |app, _| app.handle.is_open()),
+            "Escape closes the menu, not the viewer"
+        );
+        assert!(on_picture(cx), "focus is back on the picture");
+
+        // Tab goes round the controls (zoom out, zoom in, close, the
+        // picture, previous, next) and comes back to the picture.
+        for _ in 0..6 {
+            cx.simulate_keystrokes("tab");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(
+                cx.update(|window, cx| window.focused(cx).is_some()),
+                "Tab stays in the viewer"
+            );
+        }
+        assert!(on_picture(cx), "Tab comes back round to the picture");
+
+        // A right-click on a: its menu, and the viewer stays open.
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let center = point(viewport.width / 2., viewport.height / 2.);
+        cx.simulate_event(MouseDownEvent {
+            position: center,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Right,
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position: center,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Right,
+            click_count: 1,
+        });
+        assert!(
+            is_open(cx) && shown(cx, "Copy a.png"),
+            "the right-click opens a's menu"
+        );
+        assert!(
+            app.read_with(cx, |app, _| app.handle.is_open()),
+            "a right-click doesn't close the viewer"
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(!is_open(cx));
+
+        // On to b with the arrow key: the picture keeps focus, and Shift+F10
+        // offers b's entries, not a's, and runs them on b.
+        assert!(on_picture(cx));
+        cx.simulate_keystrokes("right");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(state.read_with(cx, |state, _| state.index()), 1);
+        assert!(on_picture(cx), "the next image keeps the picture focused");
+        cx.simulate_keystrokes("shift-f10");
+        assert!(is_open(cx), "Shift+F10 opens b's menu");
+        assert!(shown(cx, "Copy b.png") && !shown(cx, "Copy a.png"));
+        let entry = cx
+            .update(|window, _| window.find_by_label("Copy b.png"))
+            .bounds()
+            .center();
+        cx.simulate_click(entry, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*copied.borrow(), ["b.png"], "the entry ran for b");
+        assert!(app.read_with(cx, |app, _| app.handle.is_open()));
     }
 
     #[gpui_kit::test]
