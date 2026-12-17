@@ -4,6 +4,16 @@ Notable changes to gpuicn. Detailed notes for each release are in
 [docs/releases](docs/releases/). Installed source never updates itself; run
 `gpuicn diff` after upgrading to see what a release changes in your copy.
 
+## Unreleased
+
+### Added
+
+- Collapsible: `ShowMore::divider_button()` shows Show more and Show less as Mattermost does, an outlined button with its chevron centred on a rule across the content's width. The whole row, at least 32px tall, takes the click and hovers as one. The default toggle is unchanged.
+
+### Changed
+
+- Collapsible: a `ShowMore` the reader expanded stays expanded when its content leaves the screen and comes back, such as a long message in a channel opened again, for as long as the app runs. It is remembered by id, like whether the content overflows. An app that passes `expanded(..)` still decides.
+
 ## 0.15.2
 
 ### Added
