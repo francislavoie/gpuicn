@@ -72,7 +72,7 @@ examples! {
     input_group: with_an_icon, with_a_button, units;
     item: variants, with_an_action;
     kbd: shortcuts, in_a_button;
-    lightbox: single_image;
+    lightbox: single_image, document_pages;
     markdown: text_styles, code_block, table;
     menu: checked_items, icons_and_shortcuts;
     menubar: icons_and_shortcuts, settings_in_a_menu;

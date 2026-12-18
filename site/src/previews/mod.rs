@@ -38,7 +38,7 @@ pub(crate) mod prelude {
         input::{Input, InputEvent, InputState},
         input_group::*,
         kbd::{Kbd, kbd_group},
-        lightbox::{LightboxImage, LightboxState, lightbox},
+        lightbox::{LightboxImage, LightboxLayout, LightboxState, lightbox},
         markdown::{CustomEmoji, EntityLinks, MarkdownImages, selection_root},
         menu::{Menu, MenuItem, MenuState},
         menubar::Menubar,
