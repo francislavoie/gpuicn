@@ -19,8 +19,6 @@ on:
   # Every merge is checked again on main; a failure there is fixed forward.
   push:
     branches: [main]
-  # Kept while the merge queue is being retired.
-  merge_group:
   workflow_call:
 
 # A new push to a pull request cancels its older run.
@@ -162,26 +160,18 @@ jobs:
       # parent. Check both the live PR and GitHub's candidate, even when
       # the only change is a version bump. No checkout or PR scripts.
       - name: Verify the release train base and tree
-        if: github.event_name == 'merge_group' || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'train/'))
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'train/')
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-          BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -eo pipefail
           reject() { echo "::error::$1. Regenerate the release plan before merging."; exit 1; }
-          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
-            [[ "$GITHUB_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)- ]] ||
-              reject "Unrecognized merge queue ref"
-            PR="${BASH_REMATCH[1]}"
-          fi
           repo="repos/$GITHUB_REPOSITORY"
           pull=$(gh api "$repo/pulls/$PR")
           branch=$(jq -er '.head.ref' <<<"$pull")
-          if [[ "$GITHUB_EVENT_NAME" == merge_group && "$branch" != train/* ]]; then
-            exit 0
-          fi
           [[ "$branch" =~ ^train/(gpuicn)/([0-9a-f]{40})/([0-9a-f]{40})/[0-9a-f]{64}$ ]] ||
             reject "Malformed release train branch"
           base="${BASH_REMATCH[2]}" tree="${BASH_REMATCH[3]}"
@@ -199,7 +189,7 @@ jobs:
             [[ "$GITHUB_HEAD_REF" == "$branch" && "$HEAD" == "$head" ]] || reject "Release PR changed"
             parents=$(jq -cn --arg base "$base" --arg head "$head" '[$base, $head]')
           fi
-          # Both repositories squash in the queue. PR test merges have
+          # Both repositories squash merge. PR test merges have
           # one extra parent, the generated head. Compare in order.
           verify_commit() {
             gh api "$repo/git/commits/$1" |

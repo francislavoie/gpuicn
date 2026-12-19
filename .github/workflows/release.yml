@@ -1,8 +1,8 @@
 name: Release
 
 # Merging a version bump to main is the release. When v<version> is already
-# fully released, the version wasn't bumped and nothing more happens: the
-# merge queue already checked that commit, so CI does not run again. A
+# fully released, the version wasn't bumped and nothing more happens: CI's
+# own push run checks that commit. A
 # release runs the quick CI checks here first, and the release jobs start
 # only when they pass. When an earlier run tagged it and then failed, this run
 # finishes that release from the tagged commit. Otherwise it runs the slow

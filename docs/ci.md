@@ -62,15 +62,15 @@ missing, so the Linux runner needs them preinstalled.
 
 ## Event-driven handoff to Matty
 
-Use the [review queue](review-events.md) for ordinary PRs. For a coordinated
+Review and merge ordinary PRs as usual ([review-events.md](review-events.md)). For a coordinated
 release, start the [release train in Matty](https://github.com/karyalabs/matty/blob/master/docs/release-pipeline.md).
 Merge this support before enabling the two-repository path. Leave release
 notes under `## Unreleased` and keep the exact GPUI stack compatible.
 
 The generated release PR carries a `Matty-Base` trailer for the reviewed
 consumer commit. Keep the squash message configured to include PR bodies.
-Both PR CI and the merge queue validate the generated branch, parent and
-tree against the active plan. A base change requires another preview.
+PR CI (`check`) validates the generated branch, parent and tree against
+the active plan. A base change requires another preview.
 The ordinary compile canary still covers development. Before tagging, a
 GitHub-hosted job runs Matty's first-minutes and new-message tests with a
 local path dependency on the exact release candidate. It runs alongside
