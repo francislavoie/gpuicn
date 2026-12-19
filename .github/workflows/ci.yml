@@ -1,26 +1,25 @@
 name: CI
 
-# The tiers of the Karya Labs engineering process (karyalabs/matty,
-# docs/engineering-process.md, section 5.2):
+# The one check a pull request needs (docs/ci.md). No tiers or labels.
 #
-# - T1, every pull request: fmt and clippy on macOS, the registry and
-#   version checks, the package list, the WASM check and the website lint.
-# - T2, the merge queue and every push to main (from release.yml, before
-#   it releases): T1 plus
-#   the macOS tests and the MSRV tests on Linux.
+# - rust (macOS): fmt, clippy and the workspace tests, on every pull request.
+# - linux: the registry, version and package checks; the MSRV tests run on
+#   pushes to main only (rust already tests every pull request).
+# - wasm: the WASM preview compiles and the website builds and lints.
+# - check: green when all of them passed, and, for a release-train PR, when
+#   it carries exactly the commit the active plan approved. The required check.
 #
-# The `tests` label runs T2 on a pull request (add it, then push). canary.yml builds Matty
-# against this tree; verify.yml has the slow end-to-end checks a release
-# runs.
-#
-# Jobs run on Karya's self-hosted runners when the organization variables
-# KARYA_LINUX_RUNNER and KARYA_MACOS_RUNNER (or the older repository
-# variables GPUICN_*_RUNNER) hold a runs-on value as JSON. Unset, they use
-# GitHub's runners. Pull requests from forks always get GitHub's runners.
-# See docs/ci.md.
+# Pull requests from this repository run on Karya's machines (macOS on the
+# karya-ci-macos runners, which run as a separate ci user on the Mac mini);
+# pull requests from forks run the same jobs on GitHub's machines.
+# canary.yml builds Matty against this tree; verify.yml has the slow
+# end-to-end checks a release runs.
 on:
   pull_request:
-  # The merge queue checks the tree about to land.
+  # Every merge is checked again on main; a failure there is fixed forward.
+  push:
+    branches: [main]
+  # Kept while the merge queue is being retired.
   merge_group:
   workflow_call:
 
@@ -34,7 +33,7 @@ env:
 
 jobs:
   rust:
-    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.KARYA_MACOS_RUNNER || vars.GPUICN_MACOS_RUNNER) || '"macos-15"') }}
+    runs-on: ${{ fromJSON((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["karya-ci-macos"]' || '"macos-15"') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,6 +41,11 @@ jobs:
           # step clears the rest.
           clean: ${{ runner.environment != 'self-hosted' }}
       - uses: karyalabs/.github/actions/self-hosted-prep@v1
+      # Two runners share the Mac; separate rustup homes keep their
+      # toolchain installs from racing.
+      - name: A Rust toolchain per Mac runner
+        if: runner.environment == 'self-hosted'
+        run: echo "RUSTUP_HOME=$HOME/.rustup-runners/$RUNNER_NAME" >> "$GITHUB_ENV"
       - uses: karyalabs/.github/actions/rust-toolchain@v1
         with:
           file: release-pins.toml
@@ -54,8 +58,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked --features gpui_platform/runtime_shaders -- -D warnings
-      - if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'tests')
-        run: cargo test --workspace --locked --features gpui_platform/runtime_shaders
+      - run: cargo test --workspace --locked --features gpui_platform/runtime_shaders
 
   linux:
     # Linux on the minimum supported Rust.
@@ -92,7 +95,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: karyalabs/.github/actions/gpui-deps@v1
-      - if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'tests')
+      - name: MSRV tests (pushes to main only)
+        if: github.event_name != 'pull_request'
         run: cargo test -p gpuicn -p gpuicn-cli --locked
       - uses: ./.github/actions/setup-bun
       - name: Check the generated registry is up to date
@@ -144,8 +148,8 @@ jobs:
           bun scripts/check-platform-notes.ts
           bun ../scripts/check-preview-updates.mjs
 
-  # The one check to wait on.
-  ci:
+  # The one check to wait on: the required status check.
+  check:
     if: ${{ !cancelled() }}
     needs: [rust, linux, wasm]
     runs-on: ubuntu-latest
