@@ -38,4 +38,8 @@ dragging moves the column like a hand tool. "N of M" and
 buttons are hidden. Only the images on screen are laid out, so a long strip
 stays cheap; `visible()` lists them and `drawn_size(index)` gives the size each
 is drawn at, for an application that renders pages lazily and sharper as it
-zooms. `replace_images` swaps in such renders without moving the reader.
+zooms. `replace_images` swaps in such renders without moving the reader. The
+reader's place is kept as an image and a fraction of it, not in pixels, so
+`show` before the first render, a resized window or images of new sizes all
+keep the same spot on the same image. An image of unknown size is a square as
+wide as the widest image. `set_images` starts a strip over at zoom 1.
