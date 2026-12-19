@@ -616,6 +616,12 @@ fn hover_settle(
         let state = state.read(cx);
         (state.logical_scroll_top(), !state.is_scrolled_up())
     };
+    {
+        let current = settle.read(cx);
+        if current.top == Some(top) && current.held == held {
+            return settle;
+        }
+    }
     let (moved, released) = settle.update(cx, |settle, _| {
         // Following the newest message as one comes in is not a scroll.
         let moved = settle
@@ -624,26 +630,28 @@ fn hover_settle(
         settle.top = Some(top);
         let released = settle.held && !held;
         settle.held = held;
+        if held || released {
+            settle.settle = None;
+        }
         (moved, released)
     });
-    let now = cx.background_executor().now();
     if held {
         // Until let go: the scrollbar draws again when it is.
+        let now = cx.background_executor().now();
         super::theme::primitives::pause_row_hover(window, now + HELD_PAUSE, cx);
-        settle.update(cx, |settle, _| settle.settle = None);
         return settle;
     }
     if released {
         // Let go: the row under the pointer shows its hover at once.
+        let now = cx.background_executor().now();
         super::theme::primitives::pause_row_hover(window, now, cx);
-        settle.update(cx, |settle, _| settle.settle = None);
         return settle;
     }
     if !moved {
         return settle;
     }
-    let until = cx.background_executor().now() + HOVER_SETTLE;
-    super::theme::primitives::pause_row_hover(window, until, cx);
+    let now = cx.background_executor().now();
+    super::theme::primitives::pause_row_hover(window, now + HOVER_SETTLE, cx);
     let pointer = window.mouse_position();
     settle.update(cx, |settle, cx| {
         settle.pointer = Some(pointer);

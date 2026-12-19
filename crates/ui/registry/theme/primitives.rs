@@ -451,17 +451,36 @@ pub fn image(source: impl Into<ImageSource>) -> Img {
 
 /// The element id [`image`] gives a picture of `source`.
 pub fn image_id(source: &ImageSource) -> gpui_kit::ElementId {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    match source {
-        ImageSource::Resource(resource) => resource.hash(&mut hasher),
-        ImageSource::Render(render) => (1u8, render.id.0).hash(&mut hasher),
-        ImageSource::Image(image) => (2u8, image.id).hash(&mut hasher),
-        ImageSource::Custom(load) => {
-            (3u8, std::sync::Arc::as_ptr(load) as *const () as usize).hash(&mut hasher)
+    use std::hash::Hash as _;
+    struct Fnv1a(u64);
+    impl std::hash::Hasher for Fnv1a {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            for &byte in bytes {
+                self.0 ^= u64::from(byte);
+                self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+            }
         }
     }
-    gpui_kit::ElementId::NamedInteger("gpuicn-image".into(), hasher.finish())
+    match source {
+        ImageSource::Resource(resource) => {
+            let mut hasher = Fnv1a(0xcbf2_9ce4_8422_2325);
+            resource.hash(&mut hasher);
+            gpui_kit::ElementId::NamedInteger("gpuicn-image-resource".into(), hasher.0)
+        }
+        ImageSource::Render(render) => {
+            gpui_kit::ElementId::NamedInteger("gpuicn-image-render".into(), render.id.0 as u64)
+        }
+        ImageSource::Image(image) => {
+            gpui_kit::ElementId::NamedInteger("gpuicn-image-data".into(), image.id)
+        }
+        ImageSource::Custom(load) => gpui_kit::ElementId::NamedInteger(
+            "gpuicn-image-custom".into(),
+            std::sync::Arc::as_ptr(load) as *const () as usize as u64,
+        ),
+    }
 }
 
 /// An image inside a rounded frame. GPUI clips children to rectangles, so the

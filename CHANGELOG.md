@@ -10,6 +10,14 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 - Faster hot paths, with no change to what is drawn: a tooltip that never showed no longer redraws its view on a hover exit, press or scroll; Message List's scrollbar content height is O(1); Markdown tables cache their column widths; Emoji Picker, Command and Select filter without allocating per item, and Emoji Picker finds a name in O(1).
 - Message List: the scrollbar forgets the measured heights of rows past the end when the list shrinks, so its thumb follows the rows the list has now. A list that empties and refills measures its rows again.
+- Fewer entities and listeners: Message rows, Hover Popover and Show More no longer create an entity each, the sidebar keeps its rows' focus handles from frame to frame, and anchored tooltips share one set of window listeners per view instead of four per trigger. A message row's hover and press, and a hover popover's open state, still live only while the row is drawn: a row or popover that leaves the screen, such as in a channel switched away from by keyboard, comes back unhovered and closed. A popover closed this way doesn't call `on_open_change`, as before.
+- Tooltip: a press or scroll on an anchored tooltip's trigger hides the tooltip in the capture phase, so it hides even when a control inside the trigger stops the event. Where triggers cover the very same bounds, the one painted last shows its tooltip.
+- Input and Textarea: the element's props (disabled, read-only, label, theme colors, text alignment and the right-click menu) are pushed into the input state only when they change, not on every frame. A change made directly on the state, such as `set_disabled` or `set_editor_style`, now sticks until the element's props change.
+- Theme: `primitives::image_id` gives a different id to each kind of `ImageSource` (`gpuicn-image-resource`, `-render`, `-data` and `-custom`) instead of one hashed `gpuicn-image` id. Code that matched on the old id must use the new ones.
+
+### Removed
+
+- Popover: the hidden `HoverPopoverState` type, which only `HoverPopover` used internally. Nothing replaces it; a hover popover's state is private.
 
 ## 0.15.4
 

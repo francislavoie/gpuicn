@@ -13,12 +13,12 @@ use gpui_kit::base::{
 };
 pub use gpui_kit::base::{Popover, PopoverState};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, ElementId, FocusHandle, FontWeight,
+    AnyElement, App, Bounds, Div, ElementId, EntityId, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
     SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Task, Window,
     div, prelude::FluentBuilder as _,
 };
-use std::{rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// Create a popover and supply its trigger and content builder directly.
 pub fn popover(id: impl Into<ElementId>) -> Popover {
@@ -217,15 +217,21 @@ impl Styled for HoverPopover {
 }
 
 /// Open state, pointer tracking and focus for one [`HoverPopover`].
-#[doc(hidden)]
-pub struct HoverPopoverState {
+///
+/// It lives in the popover's frame-scoped element state, as
+/// `use_keyed_state` would keep it but without an entity per popover: keyed
+/// by the element path, and dropped with its focus handles, callbacks and
+/// any pending timer the first frame the popover isn't drawn. A popover
+/// whose row leaves the screen, open or not, comes back closed.
+struct ActivePopover {
     open: bool,
     /// Opened by click or keyboard, so leaving with the pointer keeps it.
     pinned: bool,
     over_trigger: bool,
     over_content: bool,
-    trigger_focus: FocusHandle,
-    content_focus: FocusHandle,
+    trigger_focus: Option<FocusHandle>,
+    /// Made the first time the popup opens.
+    content_focus: Option<FocusHandle>,
     trigger_bounds: Bounds<Pixels>,
     content_bounds: Bounds<Pixels>,
     timer: Option<Task<()>>,
@@ -233,151 +239,237 @@ pub struct HoverPopoverState {
     /// What held focus before a keyboard open of a passive popover.
     return_focus: Option<FocusHandle>,
     suppress: Option<Suppress>,
+    /// The view that draws the popover, notified when it opens or closes.
+    view: EntityId,
 }
 
-impl HoverPopoverState {
-    fn new(cx: &mut Context<Self>) -> Self {
+type SharedPopover = Rc<RefCell<ActivePopover>>;
+
+impl ActivePopover {
+    fn new(view: EntityId) -> Self {
         Self {
             open: false,
             pinned: false,
             over_trigger: false,
             over_content: false,
-            trigger_focus: cx.focus_handle().tab_stop(true),
-            content_focus: cx.focus_handle(),
+            trigger_focus: None,
+            content_focus: None,
             trigger_bounds: Bounds::default(),
             content_bounds: Bounds::default(),
             timer: None,
             on_open_change: None,
             return_focus: None,
             suppress: None,
+            view,
         }
     }
-    /// Returns whether the popup is showing.
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-    fn set_open(&mut self, open: bool, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.timer = None;
-        self.pinned = open && pinned;
-        if open && pinned {
-            self.content_focus.focus(window, cx);
-        }
-        if self.open == open {
-            cx.notify();
-            return;
-        }
-        self.open = open;
-        if !open && self.content_focus.contains_focused(window, cx) {
-            match self.return_focus.take() {
-                Some(focus) => focus.focus(window, cx),
-                None => self.trigger_focus.focus(window, cx),
-            }
-        }
-        if let Some(handler) = self.on_open_change.clone() {
-            handler(&open, window, cx);
-        }
-        cx.notify();
-    }
-    fn after(
-        &mut self,
-        delay: Duration,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        self.timer = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            _ = this.update_in(cx, |this, window, cx| then(this, window, cx));
-        }));
-    }
+
     fn suppressed(&self, window: &Window, cx: &App) -> bool {
         self.suppress
             .as_ref()
             .is_some_and(|suppressed| suppressed(window, cx))
     }
-    fn pointer_moved(
-        &mut self,
-        open_delay: Duration,
-        close_delay: Duration,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.pinned {
-            return;
+}
+
+fn set_open(
+    state: &SharedPopover,
+    open: bool,
+    pinned: bool,
+    passive: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (focus_target, callback, view, _timer) = {
+        let mut entry = state.borrow_mut();
+        let timer = entry.timer.take();
+        entry.pinned = open && pinned;
+        let mut focus_target = None;
+        if open && pinned {
+            focus_target = Some(
+                entry
+                    .content_focus
+                    .get_or_insert_with(|| cx.focus_handle())
+                    .clone(),
+            );
         }
-        if self.over_trigger || self.over_content {
-            if self.open || self.suppressed(window, cx) {
-                self.timer = None;
-            } else {
-                self.after(open_delay, window, cx, |this, window, cx| {
-                    if this.over_trigger && !this.suppressed(window, cx) {
-                        this.set_open(true, false, window, cx);
+        let callback = if entry.open != open {
+            entry.open = open;
+            if !open
+                && entry
+                    .content_focus
+                    .as_ref()
+                    .is_some_and(|focus| focus.contains_focused(window, cx))
+            {
+                focus_target = entry.return_focus.take().or_else(|| {
+                    if passive {
+                        None
+                    } else {
+                        entry.trigger_focus.clone()
                     }
                 });
             }
-        } else if self.open {
-            self.after(close_delay, window, cx, |this, window, cx| {
-                if !this.over_trigger && !this.over_content && !this.pinned {
-                    this.set_open(false, false, window, cx);
-                }
-            });
+            entry.on_open_change.clone()
         } else {
-            self.timer = None;
+            None
+        };
+        (focus_target, callback, entry.view, timer)
+    };
+    if let Some(target) = focus_target {
+        target.focus(window, cx);
+    }
+    if let Some(handler) = callback {
+        handler(&open, window, cx);
+    }
+    cx.notify(view);
+}
+
+/// Runs `then` after `delay` unless the popover has been dropped by then; the
+/// timer holds the state weakly so it never keeps a vanished popover alive.
+fn schedule(
+    state: &SharedPopover,
+    delay: Duration,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&SharedPopover, &mut Window, &mut App) + 'static,
+) {
+    let weak = Rc::downgrade(state);
+    let task = window.spawn(cx, async move |cx| {
+        cx.background_executor().timer(delay).await;
+        cx.update(|window, cx| {
+            if let Some(state) = weak.upgrade() {
+                then(&state, window, cx);
+            }
+        })
+        .ok();
+    });
+    let _previous = state.borrow_mut().timer.replace(task);
+}
+
+fn pointer_moved(
+    state: &SharedPopover,
+    open_delay: Duration,
+    close_delay: Duration,
+    passive: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    enum Next {
+        Nothing,
+        Open,
+        Close,
+    }
+    let (next, _timer) = {
+        let mut entry = state.borrow_mut();
+        if entry.pinned {
+            (Next::Nothing, None)
+        } else if entry.over_trigger || entry.over_content {
+            if entry.open || entry.suppressed(window, cx) {
+                (Next::Nothing, entry.timer.take())
+            } else {
+                (Next::Open, None)
+            }
+        } else if entry.open {
+            (Next::Close, None)
+        } else {
+            (Next::Nothing, entry.timer.take())
         }
+    };
+    match next {
+        Next::Nothing => {}
+        Next::Open => schedule(state, open_delay, window, cx, move |state, window, cx| {
+            let due = {
+                let entry = state.borrow();
+                entry.over_trigger && !entry.suppressed(window, cx)
+            };
+            if due {
+                set_open(state, true, false, passive, window, cx);
+            }
+        }),
+        Next::Close => schedule(state, close_delay, window, cx, move |state, window, cx| {
+            let due = {
+                let entry = state.borrow();
+                !entry.over_trigger && !entry.over_content && !entry.pinned
+            };
+            if due {
+                set_open(state, false, false, passive, window, cx);
+            }
+        }),
     }
 }
 
 impl RenderOnce for HoverPopover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = UiTheme::read(cx).clone();
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| HoverPopoverState::new(cx));
-        state.update(cx, |state, _| {
-            state.on_open_change = self.on_open_change;
-            state.suppress = self.suppress;
-        });
-        if self.open_requested && !state.read(cx).open {
-            let focused = window.focused(cx);
-            state.update(cx, |state, cx| {
-                state.return_focus = focused;
-                state.set_open(true, true, window, cx);
+        let view = window.current_view();
+        let passive = self.passive;
+        let state: SharedPopover =
+            window.with_global_id((self.id.clone(), "hover-popover").into(), |id, window| {
+                window.with_element_state(id, |state: Option<SharedPopover>, _| {
+                    let state =
+                        state.unwrap_or_else(|| Rc::new(RefCell::new(ActivePopover::new(view))));
+                    (state.clone(), state)
+                })
             });
+        {
+            let mut entry = state.borrow_mut();
+            entry.view = view;
+            entry.on_open_change = self.on_open_change;
+            entry.suppress = self.suppress;
+            if passive {
+                entry.trigger_focus = None;
+            } else if entry.trigger_focus.is_none() {
+                entry.trigger_focus = Some(cx.focus_handle().tab_stop(true));
+            }
         }
-        let (open, focus, content_focus) = {
-            let state = state.read(cx);
+
+        if self.open_requested && !state.borrow().open {
+            let focused = window.focused(cx);
+            state.borrow_mut().return_focus = focused;
+            set_open(&state, true, true, passive, window, cx);
+        }
+
+        let (open, trigger_focus, content_focus, anchor) = {
+            let mut entry = state.borrow_mut();
+            let content_focus = entry.open.then(|| {
+                entry
+                    .content_focus
+                    .get_or_insert_with(|| cx.focus_handle())
+                    .clone()
+            });
             (
-                state.open,
-                state.trigger_focus.clone(),
-                state.content_focus.clone(),
+                entry.open,
+                entry.trigger_focus.clone(),
+                content_focus,
+                entry.trigger_bounds,
             )
         };
         let (open_delay, close_delay) = (self.open_delay, self.close_delay);
 
-        let measured = state.clone();
-        let hover = state.clone();
-        let click = state.clone();
-        let escape = state.clone();
         let focus_theme = t.clone();
-        let trigger: AnyElement = if self.passive {
+        let hover = state.clone();
+        let on_hover = move |over: &bool, window: &mut Window, cx: &mut App| {
+            hover.borrow_mut().over_trigger = *over;
+            pointer_moved(&hover, open_delay, close_delay, passive, window, cx);
+        };
+        let escape = state.clone();
+        let on_trigger_escape = move |window: &mut Window, cx: &mut App| {
+            if !escape.borrow().open {
+                return false;
+            }
+            set_open(&escape, false, false, passive, window, cx);
+            true
+        };
+        let trigger: AnyElement = if passive {
             let trigger = div()
                 .id((self.id.clone(), "trigger"))
                 .flex_1()
                 .min_w_0()
-                .on_hover(move |over, window, cx| {
-                    hover.update(cx, |state, cx| {
-                        state.over_trigger = *over;
-                        state.pointer_moved(open_delay, close_delay, window, cx);
-                    })
-                })
+                .on_hover(on_hover)
                 .children(self.trigger);
-            dismiss::on_escape(trigger, move |window, cx| {
-                if !escape.read(cx).open {
-                    return false;
-                }
-                escape.update(cx, |state, cx| state.set_open(false, false, window, cx));
-                true
-            })
-            .into_any_element()
+            dismiss::on_escape(trigger, on_trigger_escape).into_any_element()
         } else {
+            let focus = trigger_focus.clone().unwrap_or_else(|| cx.focus_handle());
+            let click = state.clone();
             let trigger = Button::new((self.id.clone(), "trigger"))
                 .track_focus(&focus)
                 .tab_stop(true)
@@ -392,51 +484,36 @@ impl RenderOnce for HoverPopover {
                         .cursor_pointer()
                         .focus_visible(move |style| focus::ring(style, &focus_theme)),
                 })
-                .on_hover(move |over, window, cx| {
-                    hover.update(cx, |state, cx| {
-                        state.over_trigger = *over;
-                        state.pointer_moved(open_delay, close_delay, window, cx);
-                    })
-                })
+                .on_hover(on_hover)
                 .on_click(move |_, window, cx| {
-                    click.update(cx, |state, cx| {
-                        let close = state.open && state.pinned;
-                        state.set_open(!close, true, window, cx);
-                    })
+                    let close = {
+                        let entry = click.borrow();
+                        entry.open && entry.pinned
+                    };
+                    set_open(&click, !close, true, false, window, cx);
                 })
                 .children(self.trigger);
-            let trigger = dismiss::on_escape(trigger, move |window, cx| {
-                if !escape.read(cx).open {
-                    return false;
-                }
-                escape.update(cx, |state, cx| state.set_open(false, false, window, cx));
-                true
-            });
-            trigger.into_any_element()
+            dismiss::on_escape(trigger, on_trigger_escape).into_any_element()
         };
 
+        let measured = state.clone();
         let mut root = div()
             .id(self.id.clone())
             .relative()
             .flex()
-            .on_prepaint(move |bounds, _, cx| {
-                measured.update(cx, |state, _| state.trigger_bounds = bounds)
-            })
+            .on_prepaint(move |bounds, _, _| measured.borrow_mut().trigger_bounds = bounds)
             .child(trigger);
-        if open && let Some(content) = self.content {
-            let anchor = state.read(cx).trigger_bounds;
+        if open && let (Some(content), Some(content_focus)) = (self.content, content_focus) {
             let hover = state.clone();
             let outside = state.clone();
             let escape = state.clone();
-            let measured = state.clone();
-            let passive = self.passive;
+            let measured = state;
             let popup = dismiss::on_escape(div(), move |window, cx| {
-                escape.update(cx, |state, cx| {
-                    state.set_open(false, false, window, cx);
-                    if !passive {
-                        state.trigger_focus.focus(window, cx);
-                    }
-                });
+                set_open(&escape, false, false, passive, window, cx);
+                let trigger_focus = escape.borrow().trigger_focus.clone();
+                if !passive && let Some(focus) = trigger_focus {
+                    focus.focus(window, cx);
+                }
                 true
             })
             .id((self.id.clone(), "content"))
@@ -446,23 +523,19 @@ impl RenderOnce for HoverPopover {
             .tab_group()
             .track_focus(&content_focus)
             .font_family(t.fonts.body.clone())
-            .on_prepaint(move |bounds, _, cx| {
-                measured.update(cx, |state, _| state.content_bounds = bounds)
-            })
+            .on_prepaint(move |bounds, _, _| measured.borrow_mut().content_bounds = bounds)
             .on_hover(move |over, window, cx| {
-                hover.update(cx, |state, cx| {
-                    state.over_content = *over;
-                    state.pointer_moved(open_delay, close_delay, window, cx);
-                })
+                hover.borrow_mut().over_content = *over;
+                pointer_moved(&hover, open_delay, close_delay, passive, window, cx);
             })
             .on_mouse_down_out(move |event, window, cx| {
                 let inside = {
-                    let state = outside.read(cx);
-                    state.trigger_bounds.contains(&event.position)
-                        || state.content_bounds.contains(&event.position)
+                    let entry = outside.borrow();
+                    entry.trigger_bounds.contains(&event.position)
+                        || entry.content_bounds.contains(&event.position)
                 };
                 if !inside {
-                    outside.update(cx, |state, cx| state.set_open(false, false, window, cx));
+                    set_open(&outside, false, false, passive, window, cx);
                 }
             })
             .child(content(window, cx));
@@ -486,7 +559,8 @@ impl RenderOnce for HoverPopover {
 mod tests {
     use super::*;
     use gpui_kit::{
-        Modifiers, Render, TestAppContext, VisualTestContext, point, px, test::TestQueryExt as _,
+        Context, Modifiers, Render, TestAppContext, VisualTestContext, point, px,
+        test::TestQueryExt as _,
     };
 
     struct Profile;
@@ -763,5 +837,110 @@ mod tests {
         cx.simulate_click(point(px(500.), px(500.)), Modifiers::none());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("card").is_none());
+    }
+
+    /// A popover whose row can leave the screen, as a profile card on a
+    /// message in a channel switched away from.
+    struct Mountable {
+        shown: Rc<std::cell::Cell<bool>>,
+        changes: Rc<std::cell::Cell<usize>>,
+    }
+    impl Render for Mountable {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let changes = self.changes.clone();
+            div()
+                .p(px(20.))
+                .flex()
+                .flex_col()
+                .gap(px(200.))
+                .when(self.shown.get(), |root| {
+                    root.child(
+                        hover_popover("priya", "Priya Nair, online")
+                            .on_open_change(move |_, _, _| changes.set(changes.get() + 1))
+                            .trigger(div().debug_selector(|| "trigger".into()).size(px(32.)))
+                            .content(|_, cx| {
+                                popover_popup("priya.card", "Priya Nair", cx)
+                                    .debug_selector(|| "card".into())
+                                    .h(px(80.))
+                            }),
+                    )
+                })
+                .child(div().debug_selector(|| "elsewhere".into()).size(px(10.)))
+        }
+    }
+
+    fn mountable(
+        cx: &mut TestAppContext,
+    ) -> (
+        &mut VisualTestContext,
+        Rc<std::cell::Cell<bool>>,
+        Rc<std::cell::Cell<usize>>,
+    ) {
+        cx.update(super::super::theme::init);
+        let shown = Rc::new(std::cell::Cell::new(true));
+        let changes = Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let (shown, changes) = (shown.clone(), changes.clone());
+            move |_, _| Mountable { shown, changes }
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        (cx, shown, changes)
+    }
+
+    /// The popover's state lives only while it is drawn, as keyed state
+    /// did: a pinned popover whose row unmounts is forgotten, and comes back
+    /// closed rather than open without having reported it.
+    #[gpui_kit::test]
+    fn a_pinned_popover_whose_row_unmounts_comes_back_closed(cx: &mut TestAppContext) {
+        let (cx, shown, changes) = mountable(cx);
+        let trigger = cx.debug_bounds("trigger").unwrap();
+        cx.simulate_click(trigger.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("card").is_some(), "pinned open");
+        assert_eq!(changes.get(), 1);
+
+        shown.set(false);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("card").is_none());
+        shown.set(true);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("card").is_none(), "comes back closed");
+        assert_eq!(changes.get(), 1, "and never reported open again");
+
+        // It still works as a fresh popover.
+        cx.simulate_click(trigger.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("card").is_some());
+    }
+
+    /// A popover opened by hover whose trigger unmounts under the pointer,
+    /// with no pointer move over it to say the pointer left, comes back
+    /// closed.
+    #[gpui_kit::test]
+    fn a_hover_popover_whose_trigger_unmounts_comes_back_closed(cx: &mut TestAppContext) {
+        let (cx, shown, _) = mountable(cx);
+        let trigger = cx.debug_bounds("trigger").unwrap();
+        cx.simulate_mouse_move(trigger.center(), None, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(trigger.center(), None, Modifiers::none());
+        cx.executor().advance_clock(HOVER_POPOVER_OPEN_DELAY * 2);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("card").is_some(), "open after the delay");
+
+        // The row goes and the pointer moves on over what replaced it.
+        shown.set(false);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(point(px(500.), px(500.)), None, Modifiers::none());
+        shown.set(true);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.executor().advance_clock(HOVER_POPOVER_OPEN_DELAY * 2);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("card").is_none(), "comes back closed");
     }
 }

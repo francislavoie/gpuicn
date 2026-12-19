@@ -62,21 +62,14 @@ pub fn collapsible_content(cx: &App) -> Div {
 /// Mattermost's long posts.
 pub const SHOW_MORE_HEIGHT: gpui_kit::Pixels = gpui_kit::px(600.);
 
-/// Whether the content is expanded, and whether it is taller than the limit.
-#[derive(Default)]
-struct ShowMoreState {
-    expanded: bool,
-    overflows: bool,
-}
-
 /// What each [`ShowMore`] knew when it last showed, by id, for content that
 /// leaves the screen and comes back, such as a message in a channel opened
 /// again: whether it overflowed, so it collapses in its first frame, and
 /// whether the reader expanded it, so it comes back expanded.
 #[derive(Default)]
 struct ShowMoreMeasures {
-    overflows: std::collections::HashMap<ElementId, bool>,
-    expanded: std::collections::HashSet<ElementId>,
+    overflows: std::cell::RefCell<std::collections::HashMap<ElementId, bool>>,
+    expanded: std::cell::RefCell<std::collections::HashSet<ElementId>>,
 }
 
 impl gpui_kit::Global for ShowMoreMeasures {}
@@ -86,14 +79,17 @@ const SHOW_MORE_REMEMBERED: usize = 4096;
 
 impl ShowMoreMeasures {
     fn get(id: &ElementId, cx: &App) -> Option<bool> {
-        cx.try_global::<Self>()?.overflows.get(id).copied()
+        cx.try_global::<Self>()?.overflows.borrow().get(id).copied()
     }
 
     fn remember(id: &ElementId, overflows: bool, cx: &mut App) {
         if Self::get(id, cx) == Some(overflows) {
             return;
         }
-        let measures = &mut cx.default_global::<Self>().overflows;
+        if cx.try_global::<Self>().is_none() {
+            cx.set_global(Self::default());
+        }
+        let mut measures = cx.global::<Self>().overflows.borrow_mut();
         if measures.len() >= SHOW_MORE_REMEMBERED {
             measures.clear();
         }
@@ -102,11 +98,14 @@ impl ShowMoreMeasures {
 
     fn expanded(id: &ElementId, cx: &App) -> bool {
         cx.try_global::<Self>()
-            .is_some_and(|memory| memory.expanded.contains(id))
+            .is_some_and(|memory| memory.expanded.borrow().contains(id))
     }
 
     fn set_expanded(id: &ElementId, expanded: bool, cx: &mut App) {
-        let ids = &mut cx.default_global::<Self>().expanded;
+        if cx.try_global::<Self>().is_none() {
+            cx.set_global(Self::default());
+        }
+        let mut ids = cx.global::<Self>().expanded.borrow_mut();
         if !expanded {
             ids.remove(id);
             return;
@@ -211,37 +210,28 @@ impl gpui_kit::RenderOnce for ShowMore {
 
         let theme = UiTheme::read(cx).clone();
         let limit = self.max_height;
-        let (id, estimate) = (self.id.clone(), self.estimated_height);
-        let state = window.use_keyed_state((self.id.clone(), "show-more"), cx, move |_, cx| {
-            ShowMoreState {
-                expanded: ShowMoreMeasures::expanded(&id, cx),
-                overflows: ShowMoreMeasures::get(&id, cx)
-                    .or_else(|| estimate.map(|height| height > limit))
-                    .unwrap_or(false),
-            }
-        });
-        let (stored, overflows) = {
-            let state = state.read(cx);
-            (state.expanded, state.overflows)
-        };
+        let view_id = window.current_view();
+        let stored = ShowMoreMeasures::expanded(&self.id, cx);
+        let overflows = ShowMoreMeasures::get(&self.id, cx)
+            .or_else(|| self.estimated_height.map(|height| height > limit))
+            .unwrap_or(false);
         let expanded = self.expanded.unwrap_or(stored);
         let fade = self.fade.unwrap_or_else(|| theme.colors.background.into());
-        let (measured, measured_id) = (state.clone(), self.id.clone());
+        let measured_id = self.id.clone();
         let clip = div()
             .relative()
             .when(!expanded, |clip| clip.max_h(limit).overflow_hidden())
             .child(
                 div()
-                    .on_prepaint(move |bounds, _, cx| {
+                    .on_prepaint(move |bounds, window, cx| {
                         // The content's natural height, measured inside the
                         // clip, decides whether there is more to show.
-                        let overflows = bounds.size.height > limit + gpui_kit::px(0.5);
-                        ShowMoreMeasures::remember(&measured_id, overflows, cx);
-                        if measured.read(cx).overflows != overflows {
-                            measured.update(cx, |state, cx| {
-                                state.overflows = overflows;
-                                cx.notify();
-                            });
+                        let actual = bounds.size.height > limit + gpui_kit::px(0.5);
+                        ShowMoreMeasures::remember(&measured_id, actual, cx);
+                        if actual != overflows {
+                            // Notify after the current draw finishes so the
+                            // dirty mark is not cleared before the next frame.
+                            window.defer(cx, move |_, cx| cx.notify(view_id));
                         }
                     })
                     .child(self.content),
@@ -269,7 +259,6 @@ impl gpui_kit::RenderOnce for ShowMore {
                 UiText::ShowMore
             },
         );
-        let toggle_state = state.clone();
         let on_toggle = self.on_toggle;
         let colors = theme.colors;
         let focus_theme = theme.clone();
@@ -292,10 +281,7 @@ impl gpui_kit::RenderOnce for ShowMore {
         .on_click(move |_, window, cx| {
             let next = !expanded;
             ShowMoreMeasures::set_expanded(&toggle_id, next, cx);
-            toggle_state.update(cx, |state, cx| {
-                state.expanded = next;
-                cx.notify();
-            });
+            cx.notify(view_id);
             if let Some(handler) = &on_toggle {
                 handler(&next, window, cx);
             }

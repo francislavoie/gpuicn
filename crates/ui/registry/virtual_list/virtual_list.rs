@@ -746,7 +746,7 @@ impl RenderOnce for VirtualList {
             .use_keyed_state(
                 ElementId::NamedChild(Arc::new(self.id.clone()), "focus".into()),
                 cx,
-                |_, cx| cx.focus_handle(),
+                |_, cx| cx.focus_handle().tab_stop(true),
             )
             .read(cx)
             .clone();
@@ -773,10 +773,10 @@ impl RenderOnce for VirtualList {
             .aria_description(instructions)
             .border_1()
             .border_color(theme.colors.background.opacity(0.))
-            .when(self.state.focused().is_none(), |el| {
+            .when(self.state.data.borrow().focused.is_none(), |el| {
                 el.focus_visible(move |el| el.border_color(theme.colors.ring))
             })
-            .track_focus(&focus.clone().tab_stop(true))
+            .track_focus(&focus)
             .relative()
             .size_full()
             .min_w_0()
@@ -816,6 +816,7 @@ impl RenderOnce for VirtualList {
             let change = self.on_event;
             let rows_theme = theme.clone();
             let rows = uniform_list("virtual-list.rows", total, move |range, window, cx| {
+                let has_focus = focus.is_focused(window);
                 range
                     .map(|index| {
                         let Some(row) = state.row(index) else {
@@ -833,7 +834,6 @@ impl RenderOnce for VirtualList {
                         let left_change = change.clone();
                         let activate_state = state.clone();
                         let activate_change = change.clone();
-                        let has_focus = focus.is_focused(window);
                         let content = renderer(&row, window, cx);
                         let tooltip_label = row.item.label.clone();
                         let mut element = div()

@@ -27,6 +27,12 @@ use gpui_kit::{
 type PasteHandler = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
 
 /// The caller owns the editing state, focus and event subscriptions.
+///
+/// The element's props (disabled, read-only, label, theme colors, text
+/// alignment and the right-click menu) are pushed into the state only when
+/// they change, not on every frame. A change made directly on the state,
+/// such as `set_disabled` or `set_editor_style`, sticks until the element's
+/// props change.
 #[derive(IntoElement)]
 pub struct Input {
     state: Entity<InputState>,
@@ -40,6 +46,13 @@ pub struct Input {
 }
 
 /// Nova presentation for GPUI Kit's ordinary multi-line editing state.
+///
+/// The element's props (disabled, read-only, label, theme colors, text
+/// alignment and the right-click menu, spelling
+/// items included) are pushed into the state only when
+/// they change, not on every frame. A change made directly on the state,
+/// such as `set_disabled` or `set_editor_style`, sticks until the element's
+/// props change.
 #[derive(IntoElement)]
 pub struct Textarea {
     state: Entity<TextareaState>,
@@ -106,10 +119,15 @@ impl Misspellings {
     pub fn new(input: &Entity<TextareaState>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(input, |this, input, event, cx| {
             if let InputEvent::Change = event {
+                if this.ranges.is_empty() {
+                    return;
+                }
                 let text = input.read(cx).value();
-                this.follow_edit(&text);
+                let changed = this.follow_edit(&text);
                 this.text = text;
-                cx.notify();
+                if changed {
+                    cx.notify();
+                }
             }
         });
         Self {
@@ -189,10 +207,11 @@ impl Misspellings {
     }
 
     /// Moves the ranges after an edit and drops the ranges it touched.
-    fn follow_edit(&mut self, new: &str) {
+    /// Returns whether any range moved or was dropped.
+    fn follow_edit(&mut self, new: &str) -> bool {
         let old = self.text.as_ref();
         if old == new || self.ranges.is_empty() {
-            return;
+            return false;
         }
         let prefix = old
             .char_indices()
@@ -208,19 +227,27 @@ impl Misspellings {
             .sum::<usize>();
         let removed = prefix..old.len() - suffix;
         let inserted = new.len() - suffix - prefix;
+        let mut changed = false;
         self.ranges.retain_mut(|range| {
             if range.end < removed.start || (range.end == removed.start && inserted == 0) {
                 true
             } else if range.start > removed.end
                 || (range.start == removed.end && removed.end > removed.start)
             {
-                range.start = range.start - removed.len() + inserted;
-                range.end = range.end - removed.len() + inserted;
+                let start = range.start - removed.len() + inserted;
+                let end = range.end - removed.len() + inserted;
+                if start != range.start || end != range.end {
+                    range.start = start;
+                    range.end = end;
+                    changed = true;
+                }
                 true
             } else {
+                changed = true;
                 false
             }
         });
+        changed
     }
 }
 
@@ -329,7 +356,7 @@ fn edit_entries(entries: &mut Vec<Entry>, copyable: bool, editable: bool, cx: &A
 fn show_menu(
     entries: Vec<Entry>,
     position: gpui_kit::Point<gpui_kit::Pixels>,
-    _: &Entity<MenuState>,
+    _: Option<&Entity<MenuState>>,
     _: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
@@ -355,11 +382,14 @@ fn show_menu(
 fn show_menu(
     entries: Vec<Entry>,
     position: gpui_kit::Point<gpui_kit::Pixels>,
-    drawn: &Entity<MenuState>,
+    drawn: Option<&Entity<MenuState>>,
     input: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let Some(drawn) = drawn else {
+        return;
+    };
     let items: Vec<MenuItem> = entries
         .into_iter()
         .enumerate()
@@ -616,15 +646,31 @@ impl RenderOnce for Textarea {
             placeholder_color: self.placeholder_color,
         };
         let input = self.state.clone();
+        let editable = !self.disabled && !self.read_only;
+        let has_spelling = self.misspellings.is_some();
         let root = core
-            .render("textarea", self.state, &theme, window, cx)
+            .render_with_menu("textarea", self.state, has_spelling, &theme, window, cx)
             .min_h(theme.space(16.))
             .items_start()
             .py(theme.space(2.));
-        let editable = !self.disabled && !self.read_only;
         let root = match self.misspellings {
             Some(misspellings) => {
-                install_spelling_menu(&input, &misspellings, editable, cx);
+                let sync_key = (editable, misspellings.entity_id());
+                let changed = window.with_global_id(
+                    ElementId::from(("textarea-spelling-sync", input.entity_id())),
+                    |gid, window| {
+                        window.with_element_state::<(bool, gpui_kit::EntityId), _>(
+                            gid,
+                            |prev, _| {
+                                let changed = prev != Some(sync_key);
+                                (changed, sync_key)
+                            },
+                        )
+                    },
+                );
+                if changed {
+                    install_spelling_menu(&input, &misspellings, editable, cx);
+                }
                 let replacer = misspellings.clone();
                 root.relative()
                     .when(editable, |root| {
@@ -692,7 +738,7 @@ fn install_spelling_menu(
                 cx,
             );
             let focus = input.read(cx).focus_handle(cx);
-            show_menu(entries, position, &drawn, &focus, window, cx);
+            show_menu(entries, position, Some(&drawn), &focus, window, cx);
         }));
     });
 }
@@ -745,53 +791,125 @@ impl InputCore {
         window: &mut Window,
         cx: &mut App,
     ) -> InputBase {
+        self.render_with_menu(kind, state, false, theme, window, cx)
+    }
+
+    fn render_with_menu<M: InputModeKind>(
+        self,
+        kind: &'static str,
+        state: Entity<InputBaseState<M>>,
+        has_custom_menu: bool,
+        theme: &UiTheme,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> InputBase {
         let editor_style = self.field_editor_style(theme);
         let direction = theme.direction;
+        let editable = !self.disabled && !self.read_only;
         // Every input gets Cut, Copy, Paste and Select All on a right-click;
         // a textarea with misspellings replaces this with its own menu.
-        let menu = window.use_keyed_state(
-            ElementId::from(("input-menu", state.entity_id())),
-            cx,
-            |_, cx| MenuState::new([], cx),
-        );
-        let editable = !self.disabled && !self.read_only;
-        let drawn = menu.clone();
-        let input_focus = state.read(cx).focus_handle(cx);
-        let edit_menu: ContextMenuHandler =
-            Rc::new(move |_, capabilities, position, window, cx| {
-                let mut entries = Vec::new();
-                edit_entries(
-                    &mut entries,
-                    capabilities.is_copyable(),
-                    editable && !capabilities.is_readonly(),
-                    cx,
-                );
-                show_menu(entries, position, &drawn, &input_focus, window, cx);
-            });
-        state.update(cx, |state, cx| {
-            state.on_context_menu(edit_menu);
-            state.set_disabled(self.disabled, cx);
-            state.set_readonly(self.read_only, cx);
-            state.set_editor_style(editor_style);
-            // The editor owns keyboard focus, text runs and accessible actions.
-            // Project the field there, leaving just one accessible input.
-            let presentation = state.presentation();
-            let masked = presentation.is_masked();
-            let role = if masked {
-                Role::PasswordInput
-            } else {
-                Role::TextInput
-            };
-            state.set_accessibility(
-                InputAccessibility::new(Some(role))
-                    .with_label(self.label)
-                    .with_placeholder(Some(presentation.placeholder().clone()))
-                    .with_value_exposed(!masked),
-            );
-            // Single-line inputs start at the reading edge; Kit leaves
-            // multi-line alignment to the text itself.
-            state.set_text_align(direction.start_align(), cx);
+        // On macOS and Windows show_menu uses NativeMenu and ignores drawn.
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let menu = (!has_custom_menu).then(|| {
+            window.use_keyed_state(
+                ElementId::from(("input-menu", state.entity_id())),
+                cx,
+                |_, cx| MenuState::new([], cx),
+            )
         });
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let menu: Option<Entity<MenuState>> = None;
+
+        #[derive(PartialEq)]
+        struct SyncedInput {
+            disabled: bool,
+            read_only: bool,
+            foreground: gpui_kit::Hsla,
+            muted_foreground: gpui_kit::Hsla,
+            background: gpui_kit::Hsla,
+            border: gpui_kit::Hsla,
+            selection: gpui_kit::Hsla,
+            caret: gpui_kit::Hsla,
+            label: Option<SharedString>,
+            masked: bool,
+            placeholder: SharedString,
+            text_align: gpui_kit::TextAlign,
+            editable: bool,
+            has_custom_menu: bool,
+        }
+
+        let (masked, placeholder) = {
+            let presentation = state.read(cx).presentation();
+            (presentation.is_masked(), presentation.placeholder().clone())
+        };
+        let sync_key = SyncedInput {
+            disabled: self.disabled,
+            read_only: self.read_only,
+            foreground: editor_style.foreground,
+            muted_foreground: editor_style.muted_foreground,
+            background: editor_style.background,
+            border: editor_style.border,
+            selection: editor_style.selection,
+            caret: editor_style.caret,
+            label: self.label.clone(),
+            masked,
+            placeholder: placeholder.clone(),
+            text_align: direction.start_align(),
+            editable,
+            has_custom_menu,
+        };
+        // Push the props into the state only when they change, not on every
+        // frame. `Input` and `Textarea` document that a direct change on the
+        // state sticks until then.
+        let needs_sync = window.with_global_id(
+            ElementId::from(("input-sync", state.entity_id())),
+            |gid, window| {
+                window.with_element_state::<SyncedInput, _>(gid, |prev, _| {
+                    let changed = prev.as_ref() != Some(&sync_key);
+                    (changed, sync_key)
+                })
+            },
+        );
+        if needs_sync {
+            let menu_for_handler = menu.clone();
+            let input_focus = state.read(cx).focus_handle(cx);
+            state.update(cx, |state, cx| {
+                if !has_custom_menu {
+                    let drawn = menu_for_handler.clone();
+                    let edit_menu: ContextMenuHandler =
+                        Rc::new(move |_, capabilities, position, window, cx| {
+                            let mut entries = Vec::new();
+                            edit_entries(
+                                &mut entries,
+                                capabilities.is_copyable(),
+                                editable && !capabilities.is_readonly(),
+                                cx,
+                            );
+                            show_menu(entries, position, drawn.as_ref(), &input_focus, window, cx);
+                        });
+                    state.on_context_menu(edit_menu);
+                }
+                state.set_disabled(self.disabled, cx);
+                state.set_readonly(self.read_only, cx);
+                state.set_editor_style(editor_style);
+                // The editor owns keyboard focus, text runs and accessible actions.
+                // Project the field there, leaving just one accessible input.
+                let role = if masked {
+                    Role::PasswordInput
+                } else {
+                    Role::TextInput
+                };
+                state.set_accessibility(
+                    InputAccessibility::new(Some(role))
+                        .with_label(self.label)
+                        .with_placeholder(Some(placeholder))
+                        .with_value_exposed(!masked),
+                );
+                // Single-line inputs start at the reading edge; Kit leaves
+                // multi-line alignment to the text itself.
+                state.set_text_align(direction.start_align(), cx);
+            });
+        }
         let read_only_text = locale::text(cx, UiText::ReadOnly);
         let invalid_text = locale::text(cx, UiText::InvalidValue);
         let read = state.read(cx);
@@ -851,7 +969,7 @@ impl InputCore {
                 })
             })
             .child(state)
-            .child(menu)
+            .when_some(menu, |root, menu| root.child(menu))
     }
 }
 

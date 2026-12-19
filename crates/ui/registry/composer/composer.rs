@@ -227,6 +227,7 @@ pub struct ComposerState {
     triggers: Vec<char>,
     ignore_code: bool,
     active: Option<ActiveTrigger>,
+    last_trigger_input: Option<(SharedString, Range<usize>)>,
     /// A range the application opened suggestions for; it wins over triggers.
     custom: Option<Range<usize>>,
     dismissed: Option<usize>,
@@ -296,6 +297,7 @@ impl ComposerState {
             triggers: vec!['@', '~', ':', '/'],
             ignore_code: true,
             active: None,
+            last_trigger_input: None,
             custom: None,
             dismissed: None,
             suggestions: Vec::new(),
@@ -392,6 +394,7 @@ impl ComposerState {
         cx: &mut Context<Self>,
     ) {
         self.triggers = triggers.into_iter().collect();
+        self.last_trigger_input = None;
         self.refresh_trigger(cx);
     }
 
@@ -399,6 +402,7 @@ impl ComposerState {
     /// in the Mattermost web app. On by default.
     pub fn set_ignore_triggers_in_code(&mut self, ignore: bool, cx: &mut Context<Self>) {
         self.ignore_code = ignore;
+        self.last_trigger_input = None;
         self.refresh_trigger(cx);
     }
 
@@ -565,6 +569,7 @@ impl ComposerState {
     pub fn close_suggestions(&mut self, cx: &mut Context<Self>) {
         if self.custom.take().is_some() {
             self.suggestions.clear();
+            self.last_trigger_input = None;
             cx.notify();
             self.refresh_trigger(cx);
         }
@@ -645,9 +650,18 @@ impl ComposerState {
         if self.custom.is_some() {
             return;
         }
-        let input = self.input.read(cx);
-        let value = input.value();
-        let range = input.selected_range();
+        let (value, range) = {
+            let input = self.input.read(cx);
+            (input.value(), input.selected_range())
+        };
+        if self
+            .last_trigger_input
+            .as_ref()
+            .is_some_and(|(last_value, last_range)| *last_value == value && *last_range == range)
+        {
+            return;
+        }
+        self.last_trigger_input = Some((value.clone(), range.clone()));
         let found = (range.is_empty())
             .then(|| active_trigger_with(&value, range.end, &self.triggers, self.ignore_code))
             .flatten()

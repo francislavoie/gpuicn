@@ -18,7 +18,12 @@ use gpui_kit::{
     LayoutId, ParentElement, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled, Text, Window, div, prelude::FluentBuilder as _, px,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 type SuffixTooltip = Rc<dyn Fn(&mut Window, &mut App) -> gpui_kit::AnyView>;
 
@@ -139,7 +144,7 @@ impl RenderOnce for Sidebar {
                 .use_keyed_state(part(&self.id, "roving"), cx, |_, _| RovingModel::default())
                 .read(cx)
                 .clone();
-            model.start_frame(window);
+            model.start_frame(window, cx);
             model
         });
         if let (Some(model), Some(handle)) = (roving.as_ref(), self.scroll.as_ref()) {
@@ -238,57 +243,129 @@ struct RovingRow {
     disabled: bool,
 }
 
+struct RowSlot {
+    focus: FocusHandle,
+    bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+}
+
 /// The rows of a `Sidebar::roving_focus` sidebar, in visual order, and the
 /// one row that is its tab stop.
 #[derive(Default)]
 struct Roving {
     rows: Vec<RovingRow>,
+    handles: HashMap<ElementId, RowSlot>,
+    by_focus: HashMap<ElementId, ElementId>,
     target: Option<ElementId>,
+    target_seen: bool,
+    first_selected: Option<ElementId>,
+    first_enabled: Option<ElementId>,
+    any_enabled: bool,
+    last_row_count: usize,
     scroll: gpui_kit::ScrollHandle,
 }
 
 impl Roving {
+    fn slot(
+        &mut self,
+        id: &ElementId,
+        cx: &mut App,
+    ) -> (FocusHandle, Rc<std::cell::Cell<Bounds<Pixels>>>) {
+        if let Some(slot) = self.handles.get(id) {
+            return (slot.focus.clone(), slot.bounds.clone());
+        }
+        let focus = cx.focus_handle();
+        let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
+        self.by_focus.insert(ElementId::from(&focus), id.clone());
+        self.handles.insert(
+            id.clone(),
+            RowSlot {
+                focus: focus.clone(),
+                bounds: bounds.clone(),
+            },
+        );
+        (focus, bounds)
+    }
+
     /// Picks this frame's tab stop from last frame's rows: the focused row,
     /// else the last one focused, else the selected one, else the first.
-    fn start_frame(&mut self, window: &Window) {
-        let rows = std::mem::take(&mut self.rows);
-        let enabled = |row: &&RovingRow| !row.disabled;
-        let target = rows
-            .iter()
-            .find(|row| row.focus.is_focused(window))
-            .or_else(|| {
-                rows.iter()
-                    .filter(enabled)
-                    .find(|row| Some(&row.id) == self.target.as_ref())
-            })
-            .or_else(|| rows.iter().filter(enabled).find(|row| row.selected))
-            .or_else(|| rows.iter().find(enabled))
-            .map(|row| row.id.clone());
+    fn start_frame(&mut self, window: &Window, cx: &App) {
+        self.last_row_count = self.rows.len();
+        let focused = window
+            .focused(cx)
+            .and_then(|handle| self.by_focus.get(&ElementId::from(&handle)))
+            .filter(|id| self.rows.iter().any(|row| row.id == **id))
+            .cloned();
+        let target = focused
+            .or_else(|| self.target_seen.then(|| self.target.clone()).flatten())
+            .or_else(|| self.first_selected.take())
+            .or_else(|| self.first_enabled.take());
         self.target = target;
+        self.target_seen = false;
+        self.first_selected = None;
+        self.first_enabled = None;
+        self.any_enabled = false;
+        if self.handles.len() > self.last_row_count * 2 + 32 {
+            let live: HashSet<ElementId> = self.rows.iter().map(|row| row.id.clone()).collect();
+            self.handles.retain(|id, _| live.contains(id));
+            self.by_focus.retain(|_, id| live.contains(id));
+        }
+        self.rows.clear();
     }
 
     /// Records a row and returns whether it is the tab stop.
     fn register(&mut self, row: RovingRow) -> bool {
+        if !row.disabled {
+            if !self.any_enabled {
+                self.first_enabled = Some(row.id.clone());
+            }
+            if row.selected && self.first_selected.is_none() {
+                self.first_selected = Some(row.id.clone());
+            }
+            if self.target.as_ref() == Some(&row.id) {
+                self.target_seen = true;
+            }
+        }
         let tab_stop = match &self.target {
             Some(target) => *target == row.id,
             // The first frame has no history: the selected row and the first
             // enabled row take the stop until the next frame settles on one.
-            None => !row.disabled && (row.selected || self.rows.iter().all(|row| row.disabled)),
+            None => !row.disabled && (row.selected || !self.any_enabled),
         };
+        if !row.disabled {
+            self.any_enabled = true;
+        }
         self.rows.push(row);
         tab_stop
     }
 
     /// The row to focus for an arrow, Home or End key, if any.
-    fn next(&self, key: &str, window: &Window) -> Option<&RovingRow> {
-        let enabled: Vec<&RovingRow> = self.rows.iter().filter(|row| !row.disabled).collect();
-        let last = enabled.len().checked_sub(1)?;
-        let current = enabled.iter().position(|row| row.focus.is_focused(window));
-        let index = match (key, current) {
-            ("home", _) => 0,
-            ("end", _) => last,
+    fn next(&self, key: &str, window: &Window, cx: &App) -> Option<&RovingRow> {
+        let focused_id = window
+            .focused(cx)
+            .and_then(|handle| self.by_focus.get(&ElementId::from(&handle)));
+        let mut enabled_count = 0usize;
+        let mut current = None;
+        let mut first = None;
+        let mut last = None;
+        for row in &self.rows {
+            if row.disabled {
+                continue;
+            }
+            if first.is_none() {
+                first = Some(row);
+            }
+            if focused_id.is_some_and(|id| *id == row.id) {
+                current = Some(enabled_count);
+            }
+            last = Some(row);
+            enabled_count += 1;
+        }
+        let last_ix = enabled_count.checked_sub(1)?;
+        let target_ix = match (key, current) {
+            ("home", _) => return first,
+            ("end", _) => return last,
             ("down", Some(index)) => {
-                if index == last {
+                if index == last_ix {
                     0
                 } else {
                     index + 1
@@ -296,14 +373,14 @@ impl Roving {
             }
             ("up", Some(index)) => {
                 if index == 0 {
-                    last
+                    last_ix
                 } else {
                     index - 1
                 }
             }
             _ => return None,
         };
-        Some(enabled[index])
+        self.rows.iter().filter(|row| !row.disabled).nth(target_ix)
     }
 
     /// Scrolls the navigation so `row` and its focus ring are fully visible.
@@ -333,8 +410,8 @@ impl Roving {
 struct RovingModel(Rc<RefCell<Roving>>);
 
 impl RovingModel {
-    fn start_frame(&self, window: &Window) {
-        self.0.borrow_mut().start_frame(window);
+    fn start_frame(&self, window: &Window, cx: &App) {
+        self.0.borrow_mut().start_frame(window, cx);
     }
 
     fn handle_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
@@ -342,13 +419,15 @@ impl RovingModel {
         if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
             return false;
         }
-        let roving = self.0.borrow();
-        let Some(row) = roving.next(&event.keystroke.key, window) else {
-            return false;
+        let (focus, target_id) = {
+            let roving = self.0.borrow();
+            let Some(row) = roving.next(&event.keystroke.key, window, cx) else {
+                return false;
+            };
+            roving.reveal(row);
+            (row.focus.clone(), row.id.clone())
         };
-        let focus = row.focus.clone();
-        roving.reveal(row);
-        drop(roving);
+        self.0.borrow_mut().target = Some(target_id);
         focus.focus(window, cx);
         true
     }
@@ -558,18 +637,15 @@ impl SidebarItem {
     }
 }
 impl RenderOnce for SidebarItem {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Inside a roving sidebar, the row uses a handle the sidebar can move
         // focus to, and only one row is a tab stop.
         let roving = ROVING
             .with(|scopes| scopes.borrow().last().cloned())
             .map(|model| {
-                let focus = window
-                    .use_keyed_state(part(&self.id, "focus"), cx, |_, cx| cx.focus_handle())
-                    .read(cx)
-                    .clone();
-                let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
-                let tab_stop = model.0.borrow_mut().register(RovingRow {
+                let mut roving = model.0.borrow_mut();
+                let (focus, bounds) = roving.slot(&self.id, cx);
+                let tab_stop = roving.register(RovingRow {
                     id: self.id.clone(),
                     focus: focus.clone(),
                     bounds: bounds.clone(),
