@@ -6,6 +6,8 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+## 0.15.6
+
 ### Added
 
 - Lightbox: `LightboxState::set_layout(LightboxLayout::Strip)` shows the images as one scrolling column, as a document viewer shows pages, fitted to the stage's width. The wheel and the trackpad scroll it by their own amounts; Ctrl or Cmd with the wheel zooms at the pointer, and the zoom buttons and keys zoom keeping the place being read. Left and Right go to the top of the previous and next image, Up, Down, Page Up, Page Down, Home and End scroll, and "N of M" follows the image most in view. `visible()` and `drawn_size(index)` tell an application which images to render and how sharp. The reader's place is kept as an image and a fraction of it, so a resized window or `show` before the first render lands on the same spot. The default layout, `Single`, is unchanged.

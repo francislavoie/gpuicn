@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "gpuicn"
-version = "0.15.5"
+version = "0.15.6"
 dependencies = [
  "gpui-icons",
  "gpui-kit",
@@ -3325,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "gpuicn-cli"
-version = "0.15.5"
+version = "0.15.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -3343,7 +3343,7 @@ dependencies = [
 
 [[package]]
 name = "gpuicn-showcase"
-version = "0.15.5"
+version = "0.15.6"
 dependencies = [
  "gpui-icons",
  "gpui-kit",
