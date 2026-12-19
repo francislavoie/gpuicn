@@ -3,6 +3,11 @@
 //!
 //! The application passes `ImageSource`s it has already resolved (a cached
 //! file, bytes, or an authenticated URL), so the lightbox never fetches.
+//!
+//! [`LightboxLayout::Strip`] shows the images as one scrolling column
+//! instead, as a document viewer shows pages: the application renders the
+//! pages in [`LightboxState::visible`] at [`LightboxState::drawn_size`] and
+//! swaps them in with [`LightboxState::replace_images`].
 
 use gpui_icons::{LucideIcon, lucide};
 use gpui_kit::{
@@ -33,6 +38,31 @@ const MARGIN_Y: Pixels = px(24.);
 /// How far the pointer may move between press and release for the press to
 /// still count as a click rather than a drag.
 const CLICK_SLOP: Pixels = px(4.);
+/// The smallest zoom of a strip, where 1 fits the widest image to the
+/// stage's width.
+pub const MIN_STRIP_ZOOM: f32 = 0.25;
+/// Space kept clear on each side of a strip fitted to the stage's width.
+const STRIP_MARGIN: Pixels = px(24.);
+/// Space between a strip's images, and above the first and below the last.
+const STRIP_GAP: Pixels = px(12.);
+/// How far an arrow key scrolls a strip or pans a zoomed image.
+const KEY_STEP: Pixels = px(48.);
+
+/// How a lightbox lays out its images.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LightboxLayout {
+    /// One image at a time, fitted to the window: the wheel zooms, Left and
+    /// Right change images. The default.
+    #[default]
+    Single,
+    /// Every image in one column, as a document's pages, fitted to the
+    /// stage's width at zoom 1. The wheel and the trackpad scroll it;
+    /// Ctrl or Cmd with the wheel, the zoom buttons and `+` and `-` zoom,
+    /// keeping the place being read. Left and Right go to the top of the
+    /// previous and next image, Up and Down, Page Up and Page Down, Home and
+    /// End scroll, and "N of M" follows the image most in view.
+    Strip,
+}
 
 /// One image in a lightbox.
 #[derive(Clone)]
@@ -104,6 +134,24 @@ pub struct LightboxState {
     /// The viewer was open at the last render, so a newly opened one
     /// moves keyboard focus to the picture once.
     open: bool,
+    layout: LightboxLayout,
+    /// How far a strip is scrolled down from its top.
+    scroll: Pixels,
+    /// The reader's place in a strip: the image at the stage's top edge
+    /// and how far down its span (the gap above it, then the image) that
+    /// edge is, from 0 to 1. Pixels change with the stage's width and the
+    /// images' sizes; this doesn't, so a resized window or the first
+    /// render after `show` scrolls back to it.
+    place: (usize, f32),
+    /// The stage the strip was last laid out for.
+    laid_out: Point<Pixels>,
+    /// The image `show` asked for, shown until the reader scrolls or
+    /// zooms, even when the strip's end keeps it from the top.
+    shown: Option<usize>,
+    /// The images of a strip on screen.
+    visible: std::ops::Range<usize>,
+    /// Where the stage starts in the window, below the top bar.
+    stage_origin: Point<Pixels>,
 }
 
 /// The entries an application offers on a right-click on the image: it
@@ -137,7 +185,269 @@ impl LightboxState {
             dialog: None,
             context_menu: None,
             open: false,
+            layout: LightboxLayout::Single,
+            scroll: px(0.),
+            place: (0, 0.),
+            laid_out: point(px(800.), px(600.)),
+            shown: None,
+            visible: 0..0,
+            stage_origin: Point::default(),
         }
+    }
+
+    /// Lays the images out one at a time (the default) or as one scrolling
+    /// strip, like a document's pages. Switching shows the current image
+    /// fitted again.
+    pub fn set_layout(&mut self, layout: LightboxLayout, cx: &mut Context<Self>) {
+        if self.layout == layout {
+            return;
+        }
+        self.layout = layout;
+        self.zoom = 1.;
+        self.pan = Point::default();
+        self.scroll = px(0.);
+        self.shown = None;
+        let index = self.index;
+        self.show(index, cx);
+    }
+
+    /// How the images are laid out.
+    pub fn layout(&self) -> LightboxLayout {
+        self.layout
+    }
+
+    fn strip(&self) -> bool {
+        self.layout == LightboxLayout::Strip
+    }
+
+    /// Replaces the images in place, such as a page rendered sharper or a
+    /// full-size image that arrived for the thumbnail shown. With as many
+    /// images as before, the image shown, the zoom, the pan and a strip's
+    /// scroll all stay; with another count it is [`set_images`](Self::set_images)
+    /// at the current index.
+    pub fn replace_images(
+        &mut self,
+        images: impl IntoIterator<Item = LightboxImage>,
+        cx: &mut Context<Self>,
+    ) {
+        let images: Vec<LightboxImage> = images.into_iter().collect();
+        if images.len() != self.images.len() {
+            let index = self.index;
+            return self.set_images(images, index, cx);
+        }
+        self.images = images;
+        if self.strip() {
+            // New sizes keep the reader on the same place of the same image.
+            self.scroll_to_place();
+            self.sync_strip(cx);
+        } else {
+            self.fit = self.fitted();
+            self.clamp_pan();
+        }
+        cx.notify();
+    }
+
+    /// The images on screen: those a strip shows in the stage, or the one
+    /// shown. An application that renders images lazily renders these.
+    pub fn visible(&self) -> std::ops::Range<usize> {
+        if self.strip() {
+            self.visible.clone()
+        } else if self.images.is_empty() {
+            0..0
+        } else {
+            self.index..self.index + 1
+        }
+    }
+
+    /// The size image `index` is drawn at now, zoom included, in logical
+    /// pixels, so an application can render it sharp enough.
+    pub fn drawn_size(&self, index: usize) -> Option<Size<Pixels>> {
+        let image = self.images.get(index)?;
+        if self.strip() {
+            return self.strip_sizes().get(index).copied();
+        }
+        let fit = self.fitted_for(image);
+        let zoom = if index == self.index { self.zoom } else { 1. };
+        Some(size(fit.x * zoom, fit.y * zoom))
+    }
+
+    /// How far a strip is scrolled down from its top.
+    pub fn scroll(&self) -> Pixels {
+        self.scroll
+    }
+
+    /// Scrolls a strip down by `delta` (up when negative), within its
+    /// length.
+    pub fn scroll_by(&mut self, delta: Pixels, cx: &mut Context<Self>) {
+        self.scroll += delta;
+        self.moved(cx);
+    }
+
+    /// The reader moved the strip: the image most in view is the one
+    /// shown from now on, and the place follows.
+    fn moved(&mut self, cx: &mut Context<Self>) {
+        self.shown = None;
+        self.sync_strip(cx);
+        self.place = self.place_at(self.scroll);
+        cx.notify();
+    }
+
+    /// The place (see `place`) of the stage's top edge at `scroll`.
+    fn place_at(&self, scroll: Pixels) -> (usize, f32) {
+        let sizes = self.strip_sizes();
+        let (tops, _) = Self::strip_tops(&sizes);
+        let Some(at) = tops.iter().rposition(|top| *top - STRIP_GAP <= scroll) else {
+            return (0, 0.);
+        };
+        let span = (sizes[at].height + STRIP_GAP).max(px(1.));
+        (at, ((scroll - (tops[at] - STRIP_GAP)) / span).clamp(0., 1.))
+    }
+
+    /// Scrolls the strip back to the reader's place, as laid out now.
+    fn scroll_to_place(&mut self) {
+        let sizes = self.strip_sizes();
+        let (tops, _) = Self::strip_tops(&sizes);
+        let (at, fraction) = self.place;
+        if let (Some(top), Some(image)) = (tops.get(at), sizes.get(at)) {
+            self.scroll = *top - STRIP_GAP + (image.height + STRIP_GAP) * fraction;
+        }
+        self.laid_out = self.stage;
+    }
+
+    /// Each image's size in a strip at the current zoom: the widest fills
+    /// the stage's width inside its margin at zoom 1, and the others keep
+    /// their size relative to it. An image of unknown size is square.
+    fn strip_sizes(&self) -> Vec<Size<Pixels>> {
+        let area = (self.stage.x - STRIP_MARGIN * 2.).max(px(1.));
+        let widest = self
+            .images
+            .iter()
+            .filter_map(|image| image.size)
+            .map(|natural| natural.width)
+            .fold(px(0.), |a, b| a.max(b));
+        // With no size known at all, everything is as wide as the stage.
+        let widest = if widest > px(0.) { widest } else { area };
+        let natural = |image: &LightboxImage| image.size.unwrap_or(size(widest, widest));
+        let scale = area / widest * self.zoom;
+        self.images
+            .iter()
+            .map(|image| {
+                let natural = natural(image);
+                size(natural.width * scale, natural.height * scale)
+            })
+            .collect()
+    }
+
+    /// Where each image of a strip starts, from the strip's top, and the
+    /// strip's whole length.
+    fn strip_tops(sizes: &[Size<Pixels>]) -> (Vec<Pixels>, Pixels) {
+        let mut top = STRIP_GAP;
+        let tops = sizes
+            .iter()
+            .map(|image| {
+                let at = top;
+                top += image.height + STRIP_GAP;
+                at
+            })
+            .collect();
+        (tops, top)
+    }
+
+    /// Keeps a strip's scroll and pan within its edges, and works out what
+    /// is on screen and which image is most in view, which becomes the one
+    /// shown.
+    fn sync_strip(&mut self, cx: &mut Context<Self>) {
+        let most = self.settle_strip();
+        // The image `show` asked for stays the one shown while it is on
+        // screen.
+        let index = match self.shown {
+            Some(shown) if self.visible.contains(&shown) => Some(shown),
+            _ => most,
+        };
+        if let Some(index) = index {
+            self.set_strip_index(index, cx);
+        }
+    }
+
+    /// [`sync_strip`](Self::sync_strip) without changing the image shown:
+    /// returns the image most in view.
+    fn settle_strip(&mut self) -> Option<usize> {
+        let sizes = self.strip_sizes();
+        let (tops, length) = Self::strip_tops(&sizes);
+        let most = (length - self.stage.y).max(px(0.));
+        self.scroll = self.scroll.clamp(px(0.), most);
+        let widest = sizes
+            .iter()
+            .map(|image| image.width)
+            .fold(px(0.), |a, b| a.max(b));
+        let limit = ((widest + STRIP_MARGIN * 2. - self.stage.x) / 2.).max(px(0.));
+        self.pan = point(self.pan.x.clamp(-limit, limit), px(0.));
+        let (top, bottom) = (self.scroll, self.scroll + self.stage.y);
+        let mut first = None;
+        let mut last = 0;
+        let mut most_seen = (0, px(-1.));
+        for (index, (&start, image)) in tops.iter().zip(&sizes).enumerate() {
+            let end = start + image.height;
+            if start >= bottom {
+                break;
+            }
+            if end > top {
+                first.get_or_insert(index);
+                last = index;
+                let seen = end.min(bottom) - start.max(top);
+                if seen > most_seen.1 {
+                    most_seen = (index, seen);
+                }
+            }
+        }
+        self.visible = first.map_or(0..0, |first| first..last + 1);
+        first.map(|_| most_seen.0)
+    }
+
+    fn set_strip_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index == self.index {
+            return;
+        }
+        self.index = index;
+        if let Some(menu) = &self.context_menu {
+            menu.state.update(cx, |state, cx| state.set_items([], cx));
+        }
+        cx.emit(LightboxEvent::Change(index));
+    }
+
+    /// Zooms a strip to `zoom`, keeping the point of the image under
+    /// `anchor` (in the stage) where it is.
+    fn zoom_strip_at(&mut self, zoom: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {
+        let zoom = zoom.clamp(MIN_STRIP_ZOOM, MAX_ZOOM);
+        let sizes = self.strip_sizes();
+        let (tops, _) = Self::strip_tops(&sizes);
+        let y = self.scroll + anchor.y;
+        let Some(at) = tops
+            .iter()
+            .rposition(|top| *top <= y)
+            .or((!tops.is_empty()).then_some(0))
+        else {
+            self.zoom = zoom;
+            return cx.notify();
+        };
+        let image = sizes[at];
+        let left = (self.stage.x - image.width) / 2. + self.pan.x;
+        let (fx, fy) = (
+            (anchor.x - left) / image.width.max(px(1.)),
+            (y - tops[at]) / image.height.max(px(1.)),
+        );
+        self.zoom = zoom;
+        let sizes = self.strip_sizes();
+        let (tops, _) = Self::strip_tops(&sizes);
+        let image = sizes[at];
+        self.scroll = tops[at] + image.height * fy - anchor.y;
+        self.pan.x = anchor.x - image.width * fx - (self.stage.x - image.width) / 2.;
+        self.moved(cx);
+    }
+
+    /// The middle of the stage, where the zoom buttons and keys zoom.
+    fn stage_center(&self) -> Point<Pixels> {
+        point(self.stage.x / 2., self.stage.y / 2.)
     }
 
     /// Replaces the images and shows `index`, for example the images of the
@@ -149,6 +459,11 @@ impl LightboxState {
         cx: &mut Context<Self>,
     ) {
         self.images = images.into_iter().collect();
+        if self.strip() {
+            // Another document starts over, as a single image does.
+            self.zoom = 1.;
+            self.pan = Point::default();
+        }
         self.show(index, cx);
     }
 
@@ -208,9 +523,22 @@ impl LightboxState {
         self.images.get(self.index)
     }
 
-    /// Shows image `index` at the fitted size.
+    /// Shows image `index` at the fitted size; a strip scrolls to its top
+    /// at the zoom it has.
     pub fn show(&mut self, index: usize, cx: &mut Context<Self>) {
         let index = index.min(self.images.len().saturating_sub(1));
+        if self.strip() {
+            // Kept as a place, not pixels: before the first render the
+            // stage is a guess, and the render lays it out again.
+            self.place = (index, 0.);
+            self.scroll_to_place();
+            self.settle_strip();
+            // The image asked for is the one shown, even at the strip's end
+            // where it can't scroll to the top.
+            self.shown = Some(index);
+            self.set_strip_index(index, cx);
+            return cx.notify();
+        }
         let changed = index != self.index;
         self.index = index;
         if changed && let Some(menu) = &self.context_menu {
@@ -223,15 +551,23 @@ impl LightboxState {
         }
     }
 
-    /// Shows the next image, wrapping to the first.
+    /// Shows the next image, wrapping to the first; a strip stops at its
+    /// last.
     pub fn next(&mut self, cx: &mut Context<Self>) {
+        if self.strip() {
+            return self.show(self.index + 1, cx);
+        }
         if !self.images.is_empty() {
             self.show((self.index + 1) % self.images.len(), cx);
         }
     }
 
-    /// Shows the previous image, wrapping to the last.
+    /// Shows the previous image, wrapping to the last; a strip stops at
+    /// its first.
     pub fn previous(&mut self, cx: &mut Context<Self>) {
+        if self.strip() {
+            return self.show(self.index.saturating_sub(1), cx);
+        }
         if !self.images.is_empty() {
             self.show((self.index + self.images.len() - 1) % self.images.len(), cx);
         }
@@ -242,8 +578,13 @@ impl LightboxState {
         self.zoom
     }
 
-    /// Sets the zoom, from 1 (fitted) to `MAX_ZOOM`.
+    /// Sets the zoom, from 1 (fitted) to `MAX_ZOOM`; a strip goes down to
+    /// [`MIN_STRIP_ZOOM`] and keeps the middle of the stage in place.
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if self.strip() {
+            let center = self.stage_center();
+            return self.zoom_strip_at(zoom, center, cx);
+        }
         let previous = self.zoom;
         self.zoom = zoom.clamp(1., MAX_ZOOM);
         // Keep the same point of the image at the center.
@@ -262,8 +603,11 @@ impl LightboxState {
         self.set_zoom(self.zoom / ZOOM_STEP, cx);
     }
 
-    /// Fits the image to the window again.
+    /// Fits the image to the window again; a strip to the stage's width.
     pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        if self.strip() {
+            return self.set_zoom(1., cx);
+        }
         self.zoom = 1.;
         self.pan = Point::default();
         self.drag = None;
@@ -275,8 +619,13 @@ impl LightboxState {
         self.pan
     }
 
-    /// Moves the image by `delta`, within its zoomed edges.
+    /// Moves the image by `delta`, within its zoomed edges; a strip moves
+    /// sideways and scrolls.
     pub fn pan_by(&mut self, delta: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.strip() {
+            self.pan.x += delta.x;
+            return self.scroll_by(-delta.y, cx);
+        }
         self.pan += delta;
         self.clamp_pan();
         cx.notify();
@@ -298,11 +647,23 @@ impl LightboxState {
     /// unknown. The side margin keeps a fitted image clear of the previous
     /// and next buttons.
     fn fitted(&self) -> Point<Pixels> {
-        let area = point(
+        match self.current() {
+            Some(image) => self.fitted_for(image),
+            None => self.fitted_area(),
+        }
+    }
+
+    fn fitted_area(&self) -> Point<Pixels> {
+        point(
             (self.stage.x - MARGIN_X * 2.).max(px(0.)),
             (self.stage.y - MARGIN_Y * 2.).max(px(0.)),
-        );
-        match self.current().and_then(|image| image.size) {
+        )
+    }
+
+    /// [`fitted`](Self::fitted) for any of the images.
+    fn fitted_for(&self, image: &LightboxImage) -> Point<Pixels> {
+        let area = self.fitted_area();
+        match image.size {
             Some(natural) => {
                 let scale = (area.x / natural.width)
                     .min(area.y / natural.height)
@@ -327,7 +688,8 @@ impl LightboxState {
         self.backdrop_press = !std::mem::take(&mut self.press_inside);
         self.press_origin = Some(position);
         self.dragged = false;
-        if self.zoom > 1. {
+        // A strip drags like a hand tool at any zoom.
+        if self.zoom > 1. || self.strip() {
             self.drag = Some(position);
         }
     }
@@ -356,12 +718,32 @@ impl LightboxState {
         if modifiers.control || modifiers.alt || modifiers.platform {
             return false;
         }
-        let pan = px(48.);
+        let pan = KEY_STEP;
         // Panning follows the arrow on screen; previous and next follow the
         // reading direction.
         let direction = UiTheme::read(cx).direction;
         let key = keystroke.key.as_str();
         let logical = direction.logical_key(key);
+        if self.strip() {
+            let page = (self.stage.y - KEY_STEP).max(KEY_STEP);
+            match (key, modifiers.shift) {
+                ("left", true) => self.pan_by(point(pan, px(0.)), cx),
+                ("right", true) => self.pan_by(point(-pan, px(0.)), cx),
+                ("left" | "right", false) if logical == "left" => self.previous(cx),
+                ("left" | "right", false) => self.next(cx),
+                ("up", _) => self.scroll_by(-KEY_STEP, cx),
+                ("down", _) => self.scroll_by(KEY_STEP, cx),
+                ("pageup", _) => self.scroll_by(-page, cx),
+                ("pagedown", _) => self.scroll_by(page, cx),
+                ("home", _) => self.scroll_by(-self.scroll, cx),
+                ("end", _) => self.scroll_by(Pixels::MAX, cx),
+                ("+" | "=", _) => self.zoom_in(cx),
+                ("-", false) => self.zoom_out(cx),
+                ("0", false) => self.reset_zoom(cx),
+                _ => return false,
+            }
+            return true;
+        }
         match (key, modifiers.shift) {
             ("left", true) => self.pan_by(point(pan, px(0.)), cx),
             ("right", true) => self.pan_by(point(-pan, px(0.)), cx),
@@ -378,6 +760,68 @@ impl LightboxState {
     }
 }
 
+impl LightboxState {
+    /// A strip's images on screen, laid out down the stage.
+    fn render_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sizes = self.strip_sizes();
+        let (tops, _) = Self::strip_tops(&sizes);
+        let widest = sizes
+            .iter()
+            .map(|image| image.width)
+            .fold(px(0.), |a, b| a.max(b));
+        let column = (
+            (self.stage.x - widest) / 2. + self.pan.x,
+            (self.stage.x + widest) / 2. + self.pan.x,
+        );
+        let origin = self.stage_origin;
+        let pages = div()
+            .size_full()
+            .relative()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, _| {
+                    // The column of images, gaps included, is the picture:
+                    // only a press beside it is on the backdrop.
+                    let x = event.position.x - origin.x;
+                    if x >= column.0 && x <= column.1 {
+                        this.press_inside = true;
+                    }
+                }),
+            )
+            .children(self.visible.clone().filter_map(|index| {
+                let (image, at) = (self.images.get(index)?, sizes.get(index)?);
+                Some(
+                    div()
+                        .absolute()
+                        .left((self.stage.x - at.width) / 2. + self.pan.x)
+                        .top(tops[index] - self.scroll)
+                        .w(at.width)
+                        .h(at.height)
+                        .child(
+                            super::theme::primitives::image(image.source.clone())
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                )
+            }));
+        let name = self
+            .current()
+            .map(|image| image.name.clone())
+            .unwrap_or_default();
+        match &self.context_menu {
+            Some(menu) => Menu::new(&menu.state, name)
+                .context_area(pages)
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .w(self.stage.x)
+                .h(self.stage.y)
+                .into_any_element(),
+            None => pages.into_any_element(),
+        }
+    }
+}
+
 impl Render for LightboxState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = UiTheme::read(cx).clone();
@@ -385,8 +829,20 @@ impl Render for LightboxState {
         let viewport = window.viewport_size();
         let bar = theme.space(BAR);
         self.stage = point(viewport.width, (viewport.height - bar).max(px(0.)));
-        self.fit = self.fitted();
-        self.clamp_pan();
+        self.stage_origin = point(px(0.), bar);
+        let strip = self.strip();
+        if strip {
+            // A stage of another size (the first render, or a resized
+            // window) lays the images out again at the reader's place.
+            if self.stage != self.laid_out {
+                self.scroll_to_place();
+            }
+            self.sync_strip(cx);
+        } else {
+            self.fit = self.fitted();
+            self.clamp_pan();
+        }
+        let strip_pages = strip.then(|| self.render_strip(cx));
         let white = hsla(0., 0., 1., 1.);
         let count = self.images.len();
         let current = self.current().cloned();
@@ -446,7 +902,7 @@ impl Render for LightboxState {
             .w(self.stage.x)
             .h(self.stage.y)
             .overflow_hidden()
-            .when(zoom > 1., |stage| {
+            .when(zoom > 1. && !strip, |stage| {
                 stage.cursor(if self.drag.is_some() {
                     gpui_kit::CursorStyle::ClosedHand
                 } else {
@@ -485,12 +941,26 @@ impl Render for LightboxState {
                     cx.notify();
                 }),
             )
-            .on_scroll(cx.listener(|this, event: &gpui_kit::ScrollEvent, _, cx| {
-                let delta = event.delta.pixel_delta(px(16.)).y;
-                let factor = (1. + f32::from(delta) * 0.004).clamp(0.5, 2.);
-                this.set_zoom(this.zoom * factor, cx);
-                cx.stop_propagation();
-            }))
+            .on_scroll(
+                cx.listener(|this, event: &gpui_kit::ScrollEvent, window, cx| {
+                    cx.stop_propagation();
+                    let zooms = |delta: Pixels| (1. + f32::from(delta) * 0.004).clamp(0.5, 2.);
+                    if !this.strip() {
+                        let delta = event.delta.pixel_delta(px(16.)).y;
+                        return this.set_zoom(this.zoom * zooms(delta), cx);
+                    }
+                    // A strip scrolls as any document does; Ctrl or Cmd
+                    // with the wheel zooms at the pointer.
+                    if event.modifiers.control || event.modifiers.platform {
+                        let delta = event.delta.pixel_delta(px(16.)).y;
+                        let anchor = event.position - this.stage_origin;
+                        return this.zoom_strip_at(this.zoom * zooms(delta), anchor, cx);
+                    }
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    this.pan.x += delta.x;
+                    this.scroll_by(-delta.y, cx);
+                }),
+            )
             .on_click(
                 cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
                     // A click on a control, such as a double-click on Next
@@ -509,7 +979,7 @@ impl Render for LightboxState {
                         return;
                     }
                     // Double-click toggles between fitted and 2×.
-                    if event.click_count() == 2 {
+                    if event.click_count() == 2 && !this.strip() {
                         if this.zoom > 1. {
                             this.reset_zoom(cx);
                         } else {
@@ -518,7 +988,8 @@ impl Render for LightboxState {
                     }
                 }),
             )
-            .when_some(current.clone(), |stage, image| {
+            .children(strip_pages)
+            .when_some(current.clone().filter(|_| !strip), |stage, image| {
                 let width = self.fit.x * zoom;
                 let height = self.fit.y * zoom;
                 let (left, top) = (
@@ -559,7 +1030,7 @@ impl Render for LightboxState {
                     ),
                 }
             })
-            .when(count > 1, |stage| {
+            .when(count > 1 && !strip, |stage| {
                 stage
                     .child(
                         side(
@@ -776,7 +1247,7 @@ pub fn lightbox(
 #[cfg(test)]
 mod tests {
     use super::{LightboxImage, LightboxState, MAX_ZOOM};
-    use gpui_kit::{AppContext as _, TestAppContext, point, px};
+    use gpui_kit::{AppContext as _, Point, TestAppContext, point, px};
 
     #[gpui_kit::test]
     fn zoom_and_pan_stay_within_the_image(cx: &mut TestAppContext) {
@@ -1117,6 +1588,351 @@ mod tests {
         );
         cx.run_until_parked();
         assert!(!app.read_with(cx, |app, _| app.handle.is_open()));
+    }
+
+    /// A strip of `count` letter-sized pages, open in a test window.
+    fn open_strip(
+        cx: &mut TestAppContext,
+        count: usize,
+    ) -> (
+        gpui_kit::Entity<LightboxState>,
+        &mut gpui_kit::VisualTestContext,
+    ) {
+        cx.update(super::super::theme::init);
+        let (app, cx) = cx.add_window_view(|_, cx| App {
+            handle: super::DialogHandle::new(false),
+            state: cx.new(|cx| {
+                let mut state = LightboxState::new((0..count).map(|page| {
+                    LightboxImage::new(format!("page-{page}.png"), "notes.pdf")
+                        .dimensions(816, 1056)
+                }));
+                state.set_layout(super::LightboxLayout::Strip, cx);
+                state
+            }),
+            marked: false,
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            let handle = app.read(cx).handle.clone();
+            handle.open(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = app.read_with(cx, |app, _| app.state.clone());
+        (state, cx)
+    }
+
+    fn wheel(
+        cx: &mut gpui_kit::VisualTestContext,
+        delta: gpui_kit::ScrollDelta,
+        modifiers: gpui_kit::Modifiers,
+    ) {
+        let viewport = cx.update(|window, _| window.viewport_size());
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: point(viewport.width / 2., viewport.height / 2.),
+            delta,
+            modifiers,
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The wheel and the trackpad scroll a strip by what they report, a
+    /// line or a few pixels, never a whole page, and never zoom.
+    #[gpui_kit::test]
+    fn a_strip_scrolls_by_the_wheels_own_amount(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, ScrollDelta};
+        let (state, cx) = open_strip(cx, 5);
+        let read = |cx: &mut gpui_kit::VisualTestContext| {
+            state.read_with(cx, |state, _| (state.scroll(), state.zoom(), state.index()))
+        };
+        assert_eq!(read(cx), (px(0.), 1., 0));
+        let page = state.read_with(cx, |state, _| state.drawn_size(0).unwrap().height);
+        wheel(
+            cx,
+            ScrollDelta::Pixels(point(px(0.), px(-40.))),
+            Modifiers::none(),
+        );
+        assert_eq!(
+            read(cx),
+            (px(40.), 1., 0),
+            "a trackpad's 40 px scroll 40 px"
+        );
+        let line = cx.update(|window, _| window.line_height());
+        wheel(cx, ScrollDelta::Lines(point(0., -1.)), Modifiers::none());
+        assert_eq!(
+            read(cx),
+            (px(40.) + line, 1., 0),
+            "a wheel's line scrolls a line"
+        );
+        assert!(line < page / 4., "a line is far less than a page");
+        wheel(
+            cx,
+            ScrollDelta::Pixels(point(px(0.), px(100.))),
+            Modifiers::none(),
+        );
+        assert_eq!(read(cx).0, px(0.), "it stops at the top");
+    }
+
+    /// Ctrl with the wheel zooms a strip at the pointer: the point of the
+    /// page under it stays there.
+    #[gpui_kit::test]
+    fn ctrl_and_the_wheel_zoom_a_strip_at_the_pointer(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, ScrollDelta};
+        let (state, cx) = open_strip(cx, 5);
+        wheel(
+            cx,
+            ScrollDelta::Pixels(point(px(0.), px(-300.))),
+            Modifiers::none(),
+        );
+        // The strip's point under the pointer (the middle of the stage), as
+        // page and fraction of its height.
+        let under = |cx: &mut gpui_kit::VisualTestContext| {
+            state.read_with(cx, |state, _| {
+                let sizes = state.strip_sizes();
+                let (tops, _) = LightboxState::strip_tops(&sizes);
+                let y = state.scroll() + state.stage_center().y;
+                let page = tops.iter().rposition(|top| *top <= y).unwrap();
+                (page, (y - tops[page]) / sizes[page].height)
+            })
+        };
+        let before = under(cx);
+        wheel(
+            cx,
+            ScrollDelta::Pixels(point(px(0.), px(50.))),
+            Modifiers::control(),
+        );
+        let zoom = state.read_with(cx, |state, _| state.zoom());
+        assert!(zoom > 1., "Ctrl and the wheel zoom in, to {zoom}");
+        let after = under(cx);
+        assert_eq!(before.0, after.0, "the same page stays under the pointer");
+        assert!((before.1 - after.1).abs() < 0.01, "at the same place on it");
+        let command = Modifiers {
+            platform: true,
+            ..Modifiers::none()
+        };
+        wheel(cx, ScrollDelta::Pixels(point(px(0.), px(-50.))), command);
+        assert!(
+            state.read_with(cx, |state, _| state.zoom()) < zoom,
+            "and out"
+        );
+    }
+
+    /// Right goes to the top of the next page and Left back, and "N of M"
+    /// follows the page most in view as the strip scrolls.
+    #[gpui_kit::test]
+    fn right_goes_to_the_next_pages_top_and_the_count_follows(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, ScrollDelta};
+        let (state, cx) = open_strip(cx, 5);
+        let top_of = |cx: &mut gpui_kit::VisualTestContext, page: usize| {
+            state.read_with(cx, |state, _| {
+                LightboxState::strip_tops(&state.strip_sizes()).0[page] - super::STRIP_GAP
+            })
+        };
+        let read = |cx: &mut gpui_kit::VisualTestContext| {
+            state.read_with(cx, |state, _| (state.index(), state.scroll()))
+        };
+        cx.simulate_keystrokes("right");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(read(cx), (1, top_of(cx, 1)), "Right: page 2's top");
+        cx.simulate_keystrokes("right");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(read(cx), (2, top_of(cx, 2)));
+        cx.simulate_keystrokes("left");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(read(cx), (1, top_of(cx, 1)), "Left: back to page 2's top");
+
+        // Scrolling up most of a page shows page 1 most: the count says so.
+        let page = state.read_with(cx, |state, _| state.drawn_size(0).unwrap().height);
+        wheel(
+            cx,
+            ScrollDelta::Pixels(point(px(0.), page * 0.8)),
+            Modifiers::none(),
+        );
+        assert_eq!(read(cx).0, 0, "page 1 is the one most in view");
+        let visible = state.read_with(cx, |state, _| state.visible());
+        assert_eq!(visible.start, 0, "page 1 is on screen");
+        // Zoomed out, several pages are on screen at once.
+        state.update(cx, |state, cx| state.set_zoom(super::MIN_STRIP_ZOOM, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let visible = state.read_with(cx, |state, _| state.visible());
+        assert!(visible.len() >= 2, "zoomed out, {visible:?} are on screen");
+        state.update(cx, |state, cx| state.reset_zoom(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // Down scrolls a step, End goes to the end.
+        let before = read(cx).1;
+        cx.simulate_keystrokes("down");
+        assert_eq!(read(cx).1, before + super::KEY_STEP);
+        cx.simulate_keystrokes("end");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(read(cx).0, 4, "End shows the last page");
+    }
+
+    fn letter_pages(count: usize) -> Vec<LightboxImage> {
+        (0..count)
+            .map(|page| {
+                LightboxImage::new(format!("page-{page}.png"), "notes.pdf").dimensions(816, 1056)
+            })
+            .collect()
+    }
+
+    /// Opening a strip at page 4 before it has ever drawn lands on page
+    /// 4's top once the real stage is known, and says nothing more: no
+    /// `Change` from the first render.
+    #[gpui_kit::test]
+    fn a_strip_opened_at_a_page_lands_on_it(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+        cx.update(super::super::theme::init);
+        let (app, cx) = cx.add_window_view(|_, cx| App {
+            handle: super::DialogHandle::new(false),
+            state: cx.new(|cx| {
+                let mut state = LightboxState::new([]);
+                state.set_layout(super::LightboxLayout::Strip, cx);
+                state.set_images(letter_pages(5), 3, cx);
+                state
+            }),
+            marked: false,
+        });
+        let state = app.read_with(cx, |app, _| app.state.clone());
+        let changes: Rc<RefCell<Vec<usize>>> = Rc::default();
+        cx.update(|_, cx| {
+            let changes = changes.clone();
+            cx.subscribe(&state, move |_, event: &super::LightboxEvent, _| {
+                let super::LightboxEvent::Change(index) = event;
+                changes.borrow_mut().push(*index);
+            })
+            .detach();
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            let handle = app.read(cx).handle.clone();
+            handle.open(window, cx);
+        });
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        state.read_with(cx, |state, _| {
+            assert_ne!(state.stage, point(px(800.), px(600.)), "the real stage");
+            let top = LightboxState::strip_tops(&state.strip_sizes()).0[3] - super::STRIP_GAP;
+            assert_eq!((state.index(), state.scroll()), (3, top), "page 4's top");
+        });
+        assert!(
+            changes.borrow().is_empty(),
+            "no Change: {:?}",
+            changes.borrow()
+        );
+    }
+
+    /// A resized window keeps the reader on the same image, at the same
+    /// place on it.
+    #[gpui_kit::test]
+    fn resizing_keeps_the_readers_place(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, ScrollDelta};
+        let (state, cx) = open_strip(cx, 5);
+        let page = state.read_with(cx, |state, _| state.drawn_size(0).unwrap().height);
+        // Into page 2, a third of the way down it.
+        wheel(
+            cx,
+            ScrollDelta::Pixels(point(px(0.), -(page * 1.33))),
+            Modifiers::none(),
+        );
+        let before = state.read_with(cx, |state, _| (state.index(), state.place));
+        assert_eq!(before.0, 1);
+        cx.simulate_resize(gpui_kit::size(px(900.), px(700.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        state.read_with(cx, |state, _| {
+            let narrower = state.drawn_size(0).unwrap().height;
+            assert!(narrower < page, "the pages are smaller now");
+            assert_eq!(state.index(), before.0, "the same page");
+            let (at, fraction) = state.place_at(state.scroll());
+            assert_eq!(at, before.1.0);
+            assert!(
+                (fraction - before.1.1).abs() < 0.001,
+                "the same place on it"
+            );
+        });
+    }
+
+    /// An image whose size isn't known is square, as wide as the widest.
+    #[gpui_kit::test]
+    fn an_unknown_size_is_square_in_a_strip(cx: &mut TestAppContext) {
+        let state = cx.new(|cx| {
+            let mut state = LightboxState::new([
+                LightboxImage::new("a.png", "a").dimensions(816, 1056),
+                LightboxImage::new("b.png", "b"),
+            ]);
+            state.set_layout(super::LightboxLayout::Strip, cx);
+            state
+        });
+        state.read_with(cx, |state, _| {
+            let sizes = state.strip_sizes();
+            assert_eq!(sizes[1].width, sizes[0].width);
+            assert_eq!(sizes[1].height, sizes[1].width, "{:?}", sizes[1]);
+        });
+    }
+
+    /// Another document in a strip starts over: fitted, centred, at its
+    /// first image.
+    #[gpui_kit::test]
+    fn set_images_starts_a_strip_over(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, ScrollDelta};
+        let (state, cx) = open_strip(cx, 5);
+        state.update(cx, |state, cx| state.set_zoom(3., cx));
+        wheel(
+            cx,
+            ScrollDelta::Pixels(point(px(-200.), px(-300.))),
+            Modifiers::none(),
+        );
+        assert!(state.read_with(cx, |state, _| state.pan().x != px(0.)));
+        state.update(cx, |state, cx| state.set_images(letter_pages(3), 0, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                (state.zoom(), state.pan(), state.scroll(), state.index()),
+                (1., Point::default(), px(0.), 0)
+            );
+        });
+    }
+
+    /// A page rendered sharper swaps in without moving the reader.
+    #[gpui_kit::test]
+    fn replacing_images_keeps_the_place(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, ScrollDelta};
+        let (state, cx) = open_strip(cx, 5);
+        wheel(
+            cx,
+            ScrollDelta::Pixels(point(px(0.), px(-500.))),
+            Modifiers::none(),
+        );
+        state.update(cx, |state, cx| state.set_zoom(2., cx));
+        let read = |cx: &mut gpui_kit::VisualTestContext| {
+            state.read_with(cx, |state, _| {
+                (state.index(), state.zoom(), state.scroll(), state.pan())
+            })
+        };
+        let before = read(cx);
+        state.update(cx, |state, cx| {
+            let sharper: Vec<LightboxImage> = (0..5)
+                .map(|page| {
+                    LightboxImage::new(format!("page-{page}@2x.png"), "notes.pdf")
+                        .dimensions(816, 1056)
+                })
+                .collect();
+            state.replace_images(sharper, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(read(cx), before);
+        // A single image's zoom stays too.
+        let single = cx.new(|_| LightboxState::new([LightboxImage::new("a.png", "a.png")]));
+        single.update(cx, |state, cx| {
+            state.set_zoom(3., cx);
+            state.replace_images([LightboxImage::new("a@2x.png", "a.png")], cx);
+            assert_eq!(state.zoom(), 3.);
+        });
     }
 
     #[gpui_kit::test]
