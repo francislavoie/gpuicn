@@ -4,6 +4,12 @@ Notable changes to gpuicn. Detailed notes for each release are in
 [docs/releases](docs/releases/). Installed source never updates itself; run
 `gpuicn diff` after upgrading to see what a release changes in your copy.
 
+## Unreleased
+
+### Changed
+
+- Attachment: a file card that cuts its name off with an ellipsis names the file in full in a tooltip on hover, with the usual delay. The card measures the name against the room it got, so a name that fits shows no tooltip, and an image card, which shows no name, never does.
+
 ## 0.15.3
 
 ### Added

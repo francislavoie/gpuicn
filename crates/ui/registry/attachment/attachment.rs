@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use gpui_icons::{LucideIcon, lucide};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, ImageSource, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
-    relative,
+    AnyElement, App, ClickEvent, ElementId, Entity, FontWeight, ImageSource,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, canvas, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 
 use super::button::{Button, ButtonSize, ButtonVariant};
@@ -16,6 +16,7 @@ use super::theme::{
     locale::{self, DirectionalStyled as _},
     primitives::{clipped_image, disabled},
 };
+use super::tooltip::{AnchoredTooltip as _, text_tooltip};
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type SecondaryHandler = Rc<dyn Fn(&gpui_kit::MouseUpEvent, &mut Window, &mut App) + 'static>;
@@ -183,7 +184,7 @@ fn icon_button(
 }
 
 impl RenderOnce for Attachment {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = UiTheme::read(cx).clone();
         let colors = theme.colors;
         let dir = theme.direction;
@@ -251,6 +252,14 @@ impl RenderOnce for Attachment {
                         .bg(colors.primary),
                 )
         });
+
+        // Whether the card's last paint cut the name off. Only then does the
+        // card name the file in full on hover: a name that fits needs no
+        // tooltip, and an image card shows no name.
+        let cut = window.use_keyed_state((self.id.clone(), "name-cut"), cx, |_, _| false);
+        let shows_name = self.image.is_none();
+        let cut_off = shows_name && *cut.read(cx);
+        let full_name = self.name.clone();
 
         let root = div()
             .id(self.id.clone())
@@ -404,7 +413,8 @@ impl RenderOnce for Attachment {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .child(self.name.clone()),
+                                .child(self.name.clone())
+                                .child(name_measure(self.name.clone(), cut)),
                         )
                         .children(description.map(|description| {
                             div()
@@ -425,8 +435,39 @@ impl RenderOnce for Attachment {
                 .children(progress_bar)
                 .into_any_element(),
         };
-        apply_style(div().flex_shrink_0().child(root), &self.style)
+        // Outside the card's clip, so the tooltip draws whole above it.
+        let wrapper = div().flex_shrink_0().child(root).when(cut_off, |wrapper| {
+            wrapper.anchored_tooltip(move |_, cx| text_tooltip(full_name.clone(), cx))
+        });
+        apply_style(wrapper, &self.style)
     }
+}
+
+/// Measures the name against the box it got: its whole line, shaped in the
+/// box's own text style, is wider than the box when the ellipsis cut it off.
+/// A change draws the card again, with or without its tooltip.
+fn name_measure(name: SharedString, cut: Entity<bool>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let run = window.text_style().to_run(name.len());
+            let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+            let width = window
+                .text_system()
+                .shape_line(name.clone(), font_size, &[run], None)
+                .width;
+            let cut_off = width > bounds.size.width + px(0.5);
+            if *cut.read(cx) != cut_off {
+                cut.update(cx, |cut, _| *cut = cut_off);
+                // A notify is dropped while drawing; this one lands once
+                // the frame is done.
+                let view = window.current_view();
+                cx.defer(move |cx| cx.notify(view));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// A horizontally scrolling row of attachments, such as a composer's upload tray.
@@ -511,6 +552,60 @@ mod tests {
             (f32::from(bounds.size.height) - 75.).abs() < 1.,
             "{bounds:?}"
         );
+    }
+
+    struct Names;
+
+    impl gpui_kit::Render for Names {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+            gpui_kit::div()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .child(
+                    gpui_kit::div()
+                        .debug_selector(|| "short".into())
+                        .child(super::Attachment::new("short", "notes.pdf").meta("PDF 2MB")),
+                )
+                .child(
+                    gpui_kit::div().debug_selector(|| "long".into()).child(
+                        super::Attachment::new(
+                            "long",
+                            "Quarterly planning notes for the design review, final draft.pdf",
+                        )
+                        .meta("PDF 180KB"),
+                    ),
+                )
+        }
+    }
+
+    /// A card that cuts its file name off names the file in full on hover,
+    /// after the usual tooltip delay; one whose name fits shows nothing.
+    #[gpui_kit::test]
+    fn a_cut_off_name_shows_in_full_on_hover(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(super::super::theme::init);
+        let (_, cx) = cx.add_window_view(|_, _| Names);
+        // The first paint measures the names; the next one has the tooltip.
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let mut hover = |card: &'static str| {
+            let at = cx.debug_bounds(card).unwrap().center();
+            cx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(550));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("tooltip-label").is_some()
+        };
+        assert!(!hover("short"), "a name that fits needs no tooltip");
+        assert!(hover("long"), "a cut-off name shows in full");
     }
 
     #[gpui_kit::test]
