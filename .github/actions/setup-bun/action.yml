@@ -13,5 +13,10 @@ runs:
         if [ -x "$HOME/.bun/bin/bun" ]; then
           echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
         elif ! command -v bun >/dev/null; then
-          npm install --global --no-fund --no-audit bun
+          if command -v npm >/dev/null; then
+            npm install --global --no-fund --no-audit bun
+          else
+            curl -fsSL --retry 5 https://bun.sh/install | bash
+            echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+          fi
         fi
