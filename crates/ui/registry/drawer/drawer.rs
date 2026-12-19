@@ -279,7 +279,9 @@ impl RenderOnce for Drawer {
             .role(Role::Dialog)
             .aria_label(content.label)
             .absolute()
-            .occlude()
+            // A closing panel only fades out: the pointer already reaches
+            // what is under it.
+            .when(open, |panel| panel.occlude())
             .flex()
             .min_h(px(0.))
             .overflow_hidden()
@@ -391,9 +393,17 @@ impl RenderOnce for Drawer {
         let release = self.handle.clone();
         let close = self.handle;
         let dismissible = self.dismissible;
+        // While it closes, the backdrop neither occludes nor takes presses,
+        // so a click during the fade goes to what it lands on.
+        let backdrop = if open {
+            dialog_backdrop(cx)
+        } else {
+            div().absolute().inset_0().bg(t.colors.overlay)
+        };
         let host = Sheet::new(cx)
             .focus_handle(focus)
-            .overlay(dialog_backdrop(cx).opacity(opacity))
+            .overlay(backdrop.opacity(opacity))
+            .overlay_interactive(open)
             .overlay_closable(dismissible && open)
             .surface(apply_style(surface, &style))
             .request_close(move |window, cx| {

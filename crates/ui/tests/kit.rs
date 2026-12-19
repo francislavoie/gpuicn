@@ -616,6 +616,130 @@ fn drawer_presence_reverses_and_restores_focus_only_after_exit(cx: &mut TestAppC
     });
 }
 
+struct ClosingDrawerView {
+    handle: gpuicn::drawer::DrawerHandle,
+    clicks: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+}
+impl Render for ClosingDrawerView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpuicn::{button::Button, drawer::*};
+        let button = |id: &'static str, clicks: &std::rc::Rc<std::cell::RefCell<Vec<_>>>| {
+            let clicks = clicks.clone();
+            div().debug_selector(move || id.into()).child(
+                Button::new(id)
+                    .label(id)
+                    .on_click(move |_, _, _| clicks.borrow_mut().push(id)),
+            )
+        };
+        div().size_full().child(
+            Drawer::new("closing.drawer", &self.handle)
+                .direction(DrawerSide::Right)
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .justify_between()
+                        .child(button("beside", &self.clicks))
+                        .child(button("under", &self.clicks)),
+                )
+                .content(
+                    DrawerContent::new("closing.drawer.content", "Closing drawer")
+                        .child(
+                            drawer_header(DrawerSide::Right, cx)
+                                .child(drawer_title("closing.drawer.title", cx).child("Drawer")),
+                        )
+                        .child(drawer_footer(cx).child(
+                            div().debug_selector(|| "drawer-close".into()).child(
+                                drawer_close("closing.drawer.close", &self.handle).label("Close"),
+                            ),
+                        )),
+                ),
+        )
+    }
+}
+
+/// A drawer only fades out once it closes, by Escape or its close button:
+/// a click during the fade, beside the panel or where it still shows,
+/// reaches the button under it at once.
+#[gpui_kit::test]
+fn a_closing_drawer_lets_clicks_through_during_its_fade(cx: &mut TestAppContext) {
+    use gpui_kit::Modifiers;
+    use gpuicn::drawer::DrawerHandle;
+    use std::time::Duration;
+    cx.update(gpuicn::init);
+    let clicks = std::rc::Rc::<std::cell::RefCell<Vec<&'static str>>>::default();
+    let (view, cx) = cx.add_window_view({
+        let clicks = clicks.clone();
+        move |_, _| ClosingDrawerView {
+            handle: DrawerHandle::new(false),
+            clicks,
+        }
+    });
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    let beside = cx.debug_bounds("beside").unwrap().center();
+    let under = cx.debug_bounds("under").unwrap().center();
+    cx.simulate_click(beside, Modifiers::none());
+    draw(cx);
+    cx.simulate_click(under, Modifiers::none());
+    draw(cx);
+    assert_eq!(
+        *clicks.borrow(),
+        ["beside", "under"],
+        "with no drawer, both clicks land"
+    );
+    clicks.borrow_mut().clear();
+    for close_with in ["escape", "close button"] {
+        cx.update(|window, cx| view.read(cx).handle.clone().open(window, cx));
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        draw(cx);
+        let panel = cx.debug_bounds("drawer-panel").unwrap();
+        assert!(panel.contains(&under), "the panel covers the second button");
+        // While the drawer is open its backdrop takes the click.
+        cx.simulate_click(beside, Modifiers::none());
+        draw(cx);
+        assert!(clicks.borrow().is_empty(), "the open drawer is modal");
+        assert!(!view.read_with(cx, |view, _| view.handle.is_open()));
+        cx.update(|window, cx| view.read(cx).handle.clone().open(window, cx));
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(400));
+        draw(cx);
+
+        if close_with == "escape" {
+            cx.simulate_keystrokes("escape");
+        } else {
+            let close = cx.debug_bounds("drawer-close").unwrap().center();
+            cx.simulate_click(close, Modifiers::none());
+        }
+        draw(cx);
+        cx.executor().advance_clock(Duration::from_millis(20));
+        draw(cx);
+        assert!(!view.read_with(cx, |view, _| view.handle.is_open()));
+        assert!(
+            cx.debug_bounds("drawer-panel").is_some(),
+            "the drawer is still fading out"
+        );
+        cx.simulate_click(beside, Modifiers::none());
+        draw(cx);
+        cx.simulate_click(under, Modifiers::none());
+        draw(cx);
+        assert_eq!(
+            *clicks.borrow(),
+            ["beside", "under"],
+            "after closing with the {close_with}, both clicks land"
+        );
+        clicks.borrow_mut().clear();
+        cx.executor().advance_clock(Duration::from_millis(400));
+        draw(cx);
+        assert!(cx.debug_bounds("drawer-panel").is_none());
+    }
+}
+
 #[gpui_kit::test]
 fn drawer_edges_keep_footer_visible_and_swipes_dismiss(cx: &mut TestAppContext) {
     use gpui_kit::{Modifiers, MouseButton, point};
