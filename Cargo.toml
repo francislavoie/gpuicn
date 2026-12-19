@@ -29,3 +29,14 @@ strip = "debuginfo"
 inherits = "release"
 opt-level = "z"
 lto = "fat"
+
+# Until a GPUI Kit release after 1.0.0 carries them: the text selection
+# changes this branch builds on (longbridge/gpui-kit#4806, #4825, #4826 and
+# #4882), from GPUI Kit main at the merge of #4882. Not part of the gpuicn
+# pull requests; only so this combined branch builds and its tests run.
+[patch.crates-io]
+gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "638956c74a9d2bb2c1a65542a58cf256be295728" }
+gpui-base = { git = "https://github.com/longbridge/gpui-kit", rev = "638956c74a9d2bb2c1a65542a58cf256be295728" }
+gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "638956c74a9d2bb2c1a65542a58cf256be295728" }
+gpui-component-macros = { git = "https://github.com/longbridge/gpui-kit", rev = "638956c74a9d2bb2c1a65542a58cf256be295728" }
+gpui-kit-assets = { git = "https://github.com/longbridge/gpui-kit", rev = "638956c74a9d2bb2c1a65542a58cf256be295728" }
