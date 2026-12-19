@@ -984,11 +984,26 @@ fn copy_token() -> &'static str {
 
 /// A marker's text: its kind, its prefix in hex, and this process's token.
 fn marker_text(kind: char, prefix: &str) -> String {
-    let hex: String = prefix.bytes().map(|byte| format!("{byte:02x}")).collect();
-    format!(
-        "{MARK_OPEN}{kind}{hex}{MARK_TOKEN}{}{MARK_CLOSE}",
-        copy_token()
-    )
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let token = copy_token();
+    let mut out = String::with_capacity(
+        MARK_OPEN.len_utf8()
+            + 1
+            + prefix.len() * 2
+            + MARK_TOKEN.len_utf8()
+            + token.len()
+            + MARK_CLOSE.len_utf8(),
+    );
+    out.push(MARK_OPEN);
+    out.push(kind);
+    for byte in prefix.bytes() {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out.push(MARK_TOKEN);
+    out.push_str(token);
+    out.push(MARK_CLOSE);
+    out
 }
 
 /// An invisible selectable marker at the top (`end` false) or bottom of a

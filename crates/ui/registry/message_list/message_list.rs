@@ -162,8 +162,11 @@ struct ScrollbarModel {
     viewport: Bounds<Pixels>,
     /// Row heights measured so far, by index. Prepends shift the indices, so
     /// after one a measured height may stand for a neighbouring row until the
-    /// rows are measured again; the map is not rekeyed.
+    /// rows are measured again; the map is not rekeyed. Heights at or past
+    /// the item count are dropped when the list shrinks, so a list that
+    /// empties and refills measures its rows again.
     heights: BTreeMap<usize, Pixels>,
+    /// The sum of `heights`, kept with it so the content height is O(1).
     height_sum: Pixels,
     /// The list's padding above the first row and below the last.
     inset: Pixels,
@@ -208,9 +211,19 @@ impl ScrollbarModel {
             return height;
         }
         match self.average_row_height() {
-            Some(average) if self.count > 0 => (self.height_before(self.count, average)
-                + self.inset * 2.)
-                .max(self.viewport.size.height),
+            Some(average) if self.count > 0 => {
+                let rows_height = if self
+                    .heights
+                    .keys()
+                    .next_back()
+                    .is_none_or(|&last| last < self.count)
+                {
+                    self.height_sum + average * (self.count - self.heights.len()) as f32
+                } else {
+                    self.height_before(self.count, average)
+                };
+                (rows_height + self.inset * 2.).max(self.viewport.size.height)
+            }
             _ => self.viewport.size.height,
         }
     }
@@ -403,7 +416,12 @@ impl MessageListScrollbar {
         let mut model = self.0.borrow_mut();
         model.inset = inset;
         model.viewport = viewport;
-        model.count = state.item_count();
+        let count = state.item_count();
+        model.count = count;
+        let pruned = model.heights.split_off(&count);
+        for height in pruned.into_values() {
+            model.height_sum -= height;
+        }
         model.top = state.logical_scroll_top();
         model.at_end = !state.is_scrolled_up();
         // A drag goes on from where the list really is, as it laid out the
@@ -1508,6 +1526,46 @@ mod tests {
             use gpui_kit::test::TestQueryExt as _;
             assert!(window.find_all_by_label("Jump to latest").is_empty());
         });
+    }
+
+    #[gpui_kit::test]
+    fn content_height_matches_height_before_and_prunes_shrunk_count(_cx: &mut TestAppContext) {
+        let mut model = ScrollbarModel {
+            viewport: Bounds::new(point(px(0.), px(0.)), size(px(600.), px(100.))),
+            inset: px(12.),
+            count: 100,
+            ..Default::default()
+        };
+        for (ix, h) in [(0, 40.), (5, 80.), (50, 120.), (99, 60.)] {
+            model.heights.insert(ix, px(h));
+            model.height_sum += px(h);
+        }
+        let average = model.average_row_height().expect("has heights");
+        assert_eq!(
+            model.content_height(),
+            (model.height_before(model.count, average) + model.inset * 2.)
+                .max(model.viewport.size.height)
+        );
+        // Simulate shrinking count without yet running capture(): fallback stays exact.
+        model.count = 40;
+        let average = model.average_row_height().expect("has heights");
+        assert_eq!(
+            model.content_height(),
+            (model.height_before(model.count, average) + model.inset * 2.)
+                .max(model.viewport.size.height)
+        );
+        // Pruning as capture() does removes stale entries and restores height_sum.
+        let pruned = model.heights.split_off(&model.count);
+        for height in pruned.into_values() {
+            model.height_sum -= height;
+        }
+        assert_eq!(model.heights.len(), 2);
+        let average = model.average_row_height().expect("has heights");
+        assert_eq!(
+            model.content_height(),
+            (model.height_before(model.count, average) + model.inset * 2.)
+                .max(model.viewport.size.height)
+        );
     }
 
     fn scrolled_px(scrollbar: &MessageListScrollbar) -> Pixels {

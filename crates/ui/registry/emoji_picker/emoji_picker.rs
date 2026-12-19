@@ -5,7 +5,7 @@
 //! categories), the recently used list and custom emoji images; gpuicn never
 //! loads emoji data or fetches images itself.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use gpui_icons::{LucideIcon, lucide};
 use gpui_kit::base::TestSupportExt as _;
@@ -165,6 +165,7 @@ struct Section {
 /// Retained emoji picker state; subscribe to `EmojiPickerEvent`.
 pub struct EmojiPickerState {
     categories: Vec<EmojiCategory>,
+    by_name: HashMap<SharedString, (usize, usize)>,
     recents: Vec<SharedString>,
     /// Recents set after a pick, shown from the next `open`.
     pending_recents: Option<Vec<SharedString>>,
@@ -179,6 +180,23 @@ pub struct EmojiPickerState {
     highlighted: Option<(usize, usize)>,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+fn index_categories(categories: &[EmojiCategory]) -> HashMap<SharedString, (usize, usize)> {
+    let mut by_name = HashMap::new();
+    for (category, group) in categories.iter().enumerate() {
+        for (index, emoji) in group.emoji.iter().enumerate() {
+            by_name
+                .entry(emoji.name.clone())
+                .or_insert((category, index));
+            for tone in &emoji.skin_tones {
+                by_name
+                    .entry(tone.name.clone())
+                    .or_insert((category, index));
+            }
+        }
+    }
+    by_name
 }
 
 impl EventEmitter<EmojiPickerEvent> for EmojiPickerState {}
@@ -225,8 +243,11 @@ impl EmojiPickerState {
                 }
             }),
         ];
+        let categories: Vec<EmojiCategory> = categories.into_iter().collect();
+        let by_name = index_categories(&categories);
         let mut state = Self {
-            categories: categories.into_iter().collect(),
+            categories,
+            by_name,
             recents: Vec::new(),
             pending_recents: None,
             picked: false,
@@ -251,6 +272,7 @@ impl EmojiPickerState {
         cx: &mut Context<Self>,
     ) {
         self.categories = categories.into_iter().collect();
+        self.by_name = index_categories(&self.categories);
         self.rebuild(cx);
     }
 
@@ -269,6 +291,7 @@ impl EmojiPickerState {
             self.categories
                 .push(EmojiCategory::new(CUSTOM, LucideIcon::Sparkles, emoji));
         }
+        self.by_name = index_categories(&self.categories);
         self.rebuild(cx);
     }
 
@@ -376,18 +399,7 @@ impl EmojiPickerState {
 
     /// Finds an emoji by its name or one of its skin-tone variants' names.
     fn find(&self, name: &str) -> Option<(usize, usize)> {
-        self.categories
-            .iter()
-            .enumerate()
-            .find_map(|(category, group)| {
-                group
-                    .emoji
-                    .iter()
-                    .position(|emoji| {
-                        emoji.name == name || emoji.skin_tones.iter().any(|tone| tone.name == name)
-                    })
-                    .map(|index| (category, index))
-            })
+        self.by_name.get(name).copied()
     }
 
     fn named_section(
@@ -643,17 +655,50 @@ fn step_row(sections: &[usize], (section, index): (usize, usize), delta: isize) 
     }
 }
 
+fn starts_with_ignore_ascii_case(text: &str, query: &str) -> bool {
+    text.as_bytes()
+        .get(..query.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(query.as_bytes()))
+}
+
+fn contains_ignore_ascii_case(text: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if text.len() < query.len() {
+        return false;
+    }
+    text.as_bytes()
+        .windows(query.len())
+        .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
+}
+
 /// Whether the emoji matches, and whether its name starts with the query.
 fn matches_query(emoji: &Emoji, query: &str) -> Option<bool> {
-    let name = emoji.name.to_lowercase();
-    if name.starts_with(query) {
-        return Some(true);
+    let query_ascii = query.is_ascii();
+    if query_ascii && emoji.name.is_ascii() {
+        if starts_with_ignore_ascii_case(&emoji.name, query) {
+            return Some(true);
+        }
+        if contains_ignore_ascii_case(&emoji.name, query) {
+            return Some(false);
+        }
+    } else {
+        let name = emoji.name.to_lowercase();
+        if name.starts_with(query) {
+            return Some(true);
+        }
+        if name.contains(query) {
+            return Some(false);
+        }
     }
-    let found = name.contains(query)
-        || emoji
-            .keywords
-            .iter()
-            .any(|keyword| keyword.to_lowercase().contains(query));
+    let found = emoji.keywords.iter().any(|keyword| {
+        if query_ascii && keyword.is_ascii() {
+            contains_ignore_ascii_case(keyword, query)
+        } else {
+            keyword.to_lowercase().contains(query)
+        }
+    });
     found.then_some(false)
 }
 
@@ -663,8 +708,7 @@ impl Render for EmojiPickerState {
         let colors = theme.colors;
         let id = ElementId::from(("emoji-picker", cx.entity_id()));
         let cell = theme.space(8.);
-        let rows = self.rows.clone();
-        let total = rows.len();
+        let total = self.rows.len();
         let highlighted = self.highlighted;
         let row_theme = theme.clone();
         let list_id = id.clone();
@@ -675,8 +719,10 @@ impl Render for EmojiPickerState {
             (id.clone(), "grid"),
             total,
             cx.processor(move |this, range: Range<usize>, _, cx| {
+                // Rows can change between render and layout; skip any gone.
                 range
-                    .map(|row| match &rows[row] {
+                    .filter(|&row| row < this.rows.len())
+                    .map(|row| match &this.rows[row] {
                         Row::Heading(section) => div()
                             .id((list_id.clone(), SharedString::from(format!("h{row}"))))
                             .role(Role::Heading)
@@ -981,7 +1027,10 @@ impl RenderOnce for EmojiPicker {
 
 #[cfg(test)]
 mod tests {
-    use super::{COLUMNS, Emoji, Row, grid_rows, matches_query, step_row};
+    use super::{
+        COLUMNS, Emoji, EmojiCategory, Row, grid_rows, index_categories, matches_query, step_row,
+    };
+    use gpui_icons::LucideIcon;
 
     #[test]
     fn sections_wrap_into_rows_after_their_headings() {
@@ -1027,5 +1076,25 @@ mod tests {
         assert_eq!(matches_query(&tada, "ad"), Some(false));
         assert_eq!(matches_query(&tada, "par"), Some(false));
         assert_eq!(matches_query(&tada, "zz"), None);
+    }
+
+    #[test]
+    fn the_name_index_keeps_the_first_match_and_finds_skin_tones() {
+        let wave = Emoji::new("wave", "👋").skin_tones([Emoji::new("wave_tone1", "👋🏻")]);
+        let categories = [
+            EmojiCategory::new(
+                "People",
+                LucideIcon::Sparkles,
+                [Emoji::new("smile", "😄"), wave],
+            ),
+            // A later duplicate, such as a custom emoji named like a standard
+            // one, does not take the name over.
+            EmojiCategory::new("Custom", LucideIcon::Sparkles, [Emoji::new("smile", "x")]),
+        ];
+        let index = index_categories(&categories);
+        assert_eq!(index.get("smile"), Some(&(0, 0)));
+        assert_eq!(index.get("wave"), Some(&(0, 1)));
+        assert_eq!(index.get("wave_tone1"), Some(&(0, 1)));
+        assert_eq!(index.get("nope"), None);
     }
 }

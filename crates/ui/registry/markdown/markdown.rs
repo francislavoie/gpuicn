@@ -822,11 +822,18 @@ pub struct MarkdownBlocks {
     text_html: bool,
 }
 
+#[derive(Clone, Debug)]
+struct TableWidthCache {
+    key: (u32, u32, SharedString, SharedString),
+    widths: Vec<f32>,
+}
+
 /// A parsed table: each row's cells, the first row the header.
 #[derive(Clone, Debug)]
 struct TableBlock {
     align: Vec<markdown_ast::AlignKind>,
     rows: Vec<Vec<InlineSource>>,
+    cached_widths: Arc<std::sync::Mutex<Option<TableWidthCache>>>,
 }
 
 /// A parsed heading.
@@ -915,18 +922,42 @@ impl MarkdownBlocks {
         let pad_x = theme.space(3.);
         let pad_y = theme.space(1.5);
         let columns = table.rows.iter().map(Vec::len).max().unwrap_or(0);
-        let mut widths = vec![0f32; columns];
-        for (row_ix, row) in table.rows.iter().enumerate() {
-            for (ix, cell) in row.iter().enumerate() {
-                let width = measure(&cell.runs, row_ix == 0, font_size, &theme, window);
-                widths[ix] = widths[ix].max(width);
+        let cache_key = (
+            f32::from(font_size).to_bits(),
+            f32::from(pad_x).to_bits(),
+            theme.fonts.body.clone(),
+            theme.fonts.mono.clone(),
+        );
+        let cached = table.cached_widths.lock().ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|entry| entry.key == cache_key)
+                .map(|entry| entry.widths.clone())
+        });
+        let widths = match cached {
+            Some(widths) => widths,
+            None => {
+                let mut widths = vec![0f32; columns];
+                for (row_ix, row) in table.rows.iter().enumerate() {
+                    for (ix, cell) in row.iter().enumerate() {
+                        let width = measure(&cell.runs, row_ix == 0, font_size, &theme, window);
+                        widths[ix] = widths[ix].max(width);
+                    }
+                }
+                // Room for the padding, the rule after the cell and rounding.
+                let widths: Vec<f32> = widths
+                    .into_iter()
+                    .map(|width| (width + f32::from(pad_x) * 2. + 3.).ceil())
+                    .collect();
+                if let Ok(mut guard) = table.cached_widths.lock() {
+                    *guard = Some(TableWidthCache {
+                        key: cache_key,
+                        widths: widths.clone(),
+                    });
+                }
+                widths
             }
-        }
-        // Room for the padding, the rule after the cell and rounding.
-        let widths: Vec<f32> = widths
-            .into_iter()
-            .map(|width| (width + f32::from(pad_x) * 2. + 3.).ceil())
-            .collect();
+        };
         let total: f32 = widths.iter().sum::<f32>() + 2.;
         let start = node.source_range().map_or(0, |range| range.start);
         let row_count = table.rows.len();
@@ -1078,6 +1109,7 @@ impl MarkdownPlugin for MarkdownBlocks {
                         Block::Table(TableBlock {
                             align: table.align.clone(),
                             rows,
+                            cached_widths: Arc::new(std::sync::Mutex::new(None)),
                         }),
                     )
                     .text(text)

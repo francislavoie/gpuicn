@@ -308,11 +308,13 @@ impl SelectState {
         }
     }
     fn visible(&self, cx: &App) -> Vec<usize> {
-        let query = if self.mode == Mode::Select {
-            String::new()
-        } else {
-            self.input.read(cx).value().to_lowercase()
-        };
+        if self.mode == Mode::Select {
+            return (0..self.items.len()).collect();
+        }
+        let query = self.input.read(cx).value().to_lowercase();
+        if query.is_empty() {
+            return (0..self.items.len()).collect();
+        }
         self.items
             .iter()
             .enumerate()
@@ -852,7 +854,7 @@ impl Render for SelectState {
                         .when(Some(i) == self.highlighted, |b| b.bg(colors.muted))
                         .when(item.disabled, |b| b.opacity(0.5).cursor_not_allowed())
                         .on_hover(cx.listener(move |this, hovered, _, cx| {
-                            if *hovered && !this.items[i].disabled {
+                            if *hovered && !this.items[i].disabled && this.highlighted != Some(i) {
                                 this.highlighted = Some(i);
                                 cx.notify();
                             }

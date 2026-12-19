@@ -422,9 +422,9 @@ fn revealed_by_focus(
     window: &Window,
     cx: &App,
 ) -> bool {
-    window.last_input_was_keyboard()
-        && (own.contains_focused(window, cx)
-            || within.is_some_and(|handle| handle.contains_focused(window, cx)))
+    (own.contains_focused(window, cx)
+        || within.is_some_and(|handle| handle.contains_focused(window, cx)))
+        && window.last_input_was_keyboard()
 }
 
 impl RenderOnce for Reveal {

@@ -294,14 +294,18 @@ fn anchor(build: TipBuilder) -> impl IntoElement {
             });
             let pressed = hitbox.clone();
             window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && pressed.is_hovered(window) {
-                    dismiss(window.window_handle(), trigger, cx);
+                if phase == DispatchPhase::Bubble
+                    && pressed.is_hovered(window)
+                    && dismiss(window.window_handle(), trigger, cx)
+                {
                     cx.notify(view_id);
                 }
             });
             window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
-                    dismiss(window.window_handle(), trigger, cx);
+                if phase == DispatchPhase::Bubble
+                    && hitbox.is_hovered(window)
+                    && dismiss(window.window_handle(), trigger, cx)
+                {
                     cx.notify(view_id);
                 }
             });
@@ -334,8 +338,13 @@ fn hover(
         .is_some_and(|active| active.is(handle, trigger));
     if !hovered {
         if mine {
-            tips.active = None;
-            cx.notify(view_id);
+            let had_view = tips
+                .active
+                .take()
+                .is_some_and(|active| active.view.is_some());
+            if had_view {
+                cx.notify(view_id);
+            }
         }
         return;
     }
@@ -377,13 +386,17 @@ fn hover(
     });
 }
 
-fn dismiss(window: AnyWindowHandle, trigger: Bounds<Pixels>, cx: &mut App) {
+fn dismiss(window: AnyWindowHandle, trigger: Bounds<Pixels>, cx: &mut App) -> bool {
     if let Some(active) = cx.default_global::<AnchoredTips>().active.as_mut()
         && active.is(window, trigger)
     {
+        let had_view = active.view.is_some();
         active.dismissed = true;
         active.view = None;
+        active._delay = None;
+        return had_view;
     }
+    false
 }
 
 /// The tip placed on its side of the trigger with the arrow drawn from the
@@ -622,5 +635,133 @@ mod tests {
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("anchored-tooltip").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn anchored_tooltip_before_show_delay_does_not_redraw_on_scroll_click_or_exit(
+        cx: &mut TestAppContext,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Trigger {
+            renders: Rc<AtomicUsize>,
+        }
+        impl Render for Trigger {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders.fetch_add(1, Ordering::Relaxed);
+                div()
+                    .id("trigger")
+                    .size(px(40.))
+                    .anchored_tooltip(|_, cx| text_tooltip("Tip".into(), cx))
+            }
+        }
+        struct Probe {
+            trigger: gpui_kit::Entity<Trigger>,
+        }
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    div().absolute().top(px(100.)).left(px(100.)).child(
+                        self.trigger
+                            .clone()
+                            .cached(gpui_kit::StyleRefinement::default().size(px(40.))),
+                    ),
+                )
+            }
+        }
+        cx.update(super::super::theme::init);
+        let renders = Rc::new(AtomicUsize::new(0));
+        let counter = renders.clone();
+        let (_, visual) = cx.add_window_view(move |_, cx| Probe {
+            trigger: cx.new(|_| Trigger { renders: counter }),
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        let baseline = renders.load(Ordering::Relaxed);
+
+        // Hover enters: starts timer, no view yet.
+        visual.simulate_mouse_move(
+            gpui_kit::point(px(120.), px(120.)),
+            None,
+            Modifiers::default(),
+        );
+        // Leave before delay: should not notify.
+        visual.simulate_mouse_move(
+            gpui_kit::point(px(300.), px(300.)),
+            None,
+            Modifiers::default(),
+        );
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(renders.load(Ordering::Relaxed), baseline);
+
+        // Re-enter and press before delay: should not notify, and cancels timer.
+        visual.simulate_mouse_move(
+            gpui_kit::point(px(120.), px(120.)),
+            None,
+            Modifiers::default(),
+        );
+        visual.simulate_mouse_down(
+            gpui_kit::point(px(120.), px(120.)),
+            gpui_kit::MouseButton::Left,
+            Modifiers::default(),
+        );
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(renders.load(Ordering::Relaxed), baseline);
+
+        // Leave, re-enter, and scroll before delay: should not notify, and cancels timer.
+        visual.simulate_mouse_move(
+            gpui_kit::point(px(300.), px(300.)),
+            None,
+            Modifiers::default(),
+        );
+        visual.simulate_mouse_move(
+            gpui_kit::point(px(120.), px(120.)),
+            None,
+            Modifiers::default(),
+        );
+        visual.simulate_event(gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(120.), px(120.)),
+            delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 1.)),
+            modifiers: Modifiers::default(),
+            touch_phase: gpui_kit::TouchPhase::Moved,
+            ..Default::default()
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(renders.load(Ordering::Relaxed), baseline);
+
+        // Advance past delay: dismissed tooltip should stay hidden and not notify.
+        visual.executor().advance_clock(Duration::from_millis(550));
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("anchored-tooltip").is_none());
+        assert_eq!(renders.load(Ordering::Relaxed), baseline);
+
+        // Leave, re-enter, and let the tooltip appear.
+        visual.simulate_mouse_move(
+            gpui_kit::point(px(300.), px(300.)),
+            None,
+            Modifiers::default(),
+        );
+        visual.simulate_mouse_move(
+            gpui_kit::point(px(120.), px(120.)),
+            None,
+            Modifiers::default(),
+        );
+        visual.executor().advance_clock(Duration::from_millis(550));
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("anchored-tooltip").is_some());
+        let shown = renders.load(Ordering::Relaxed);
+        assert!(shown > baseline);
+
+        // Scrolling while visible DOES notify and hide it.
+        visual.simulate_event(gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(120.), px(120.)),
+            delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 1.)),
+            modifiers: Modifiers::default(),
+            touch_phase: gpui_kit::TouchPhase::Moved,
+            ..Default::default()
+        });
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("anchored-tooltip").is_none());
+        assert!(renders.load(Ordering::Relaxed) > shown);
     }
 }

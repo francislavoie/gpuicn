@@ -324,20 +324,46 @@ impl CommandState {
     }
 }
 
+fn contains_ignore_ascii_case(text: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if text.len() < query.len() {
+        return false;
+    }
+    text.as_bytes()
+        .windows(query.len())
+        .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
+}
+
 /// Case-insensitive match against the label or keywords: a substring, or the
-/// query's characters in order, so `"gnrl"` finds "general".
+/// query's characters in order, so `"gnrl"` finds "general". `query` must
+/// already be lowercase, as `refilter` makes it; only the text is folded.
 fn matches_query(item: &CommandItem, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
+    let query_ascii = query.is_ascii();
     let subsequence = |text: &str| {
         let mut text = text.chars();
         query.chars().all(|wanted| text.any(|c| c == wanted))
     };
+    let ascii_subsequence = |text: &str| {
+        let mut bytes = text.bytes();
+        query
+            .bytes()
+            .all(|wanted| bytes.any(|b| b.eq_ignore_ascii_case(&wanted)))
+    };
     std::iter::once(&item.label)
         .chain(&item.keywords)
-        .map(|text| text.to_lowercase())
-        .any(|text| text.contains(query) || subsequence(&text))
+        .any(|text| {
+            if query_ascii && text.is_ascii() {
+                contains_ignore_ascii_case(text, query) || ascii_subsequence(text)
+            } else {
+                let lower = text.to_lowercase();
+                lower.contains(query) || subsequence(&lower)
+            }
+        })
 }
 
 impl EventEmitter<CommandEvent> for CommandState {}
@@ -357,8 +383,7 @@ impl Render for CommandState {
         let colors = theme.colors;
         let id = ElementId::from(("command", cx.entity_id()));
         let os = cx.platform_info().os;
-        let rows = self.rows.clone();
-        let total = rows.len();
+        let total = self.rows.len();
         let highlighted = self.highlighted;
         let row_theme = theme.clone();
         let list_id = id.clone();
@@ -370,8 +395,10 @@ impl Render for CommandState {
             (id.clone(), "rows"),
             total,
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                // Rows can change between render and layout; skip any gone.
                 range
-                    .map(|row| match rows[row] {
+                    .filter(|&row| row < this.rows.len())
+                    .map(|row| match this.rows[row] {
                         Row::Heading(index) => div()
                             .id((list_id.clone(), SharedString::from(row.to_string())))
                             .role(Role::Heading)
@@ -656,5 +683,15 @@ mod tests {
         assert!(matches_query(&item, "gnrl"));
         assert!(matches_query(&item, "square"));
         assert!(!matches_query(&item, "random"));
+    }
+
+    #[test]
+    fn non_ascii_text_still_matches_a_lowercased_query() {
+        let item = CommandItem::new("cafe", "Café Chat").keywords(["Ärger"]);
+        assert!(matches_query(&item, "café"));
+        assert!(matches_query(&item, "caf"));
+        assert!(matches_query(&item, "cfc"));
+        assert!(matches_query(&item, "ärg"));
+        assert!(!matches_query(&item, "cafe chat"));
     }
 }
