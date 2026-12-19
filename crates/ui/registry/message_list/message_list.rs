@@ -3,7 +3,7 @@
 use gpui_icons::{LucideIcon, lucide};
 use gpui_kit::base::ScrollbarHandle;
 use gpui_kit::component::message_scroller::MessageScroller;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, Entity, FocusHandle, GlobalElementId,
@@ -157,17 +157,286 @@ enum ScrollTarget {
     End,
 }
 
+struct HeightNode {
+    index: usize,
+    height: f32,
+    sub_count: usize,
+    sub_sum: f64,
+    avl_height: u8,
+    left: Option<Box<HeightNode>>,
+    right: Option<Box<HeightNode>>,
+}
+
+impl HeightNode {
+    fn new(index: usize, height: f32) -> Box<Self> {
+        Box::new(Self {
+            index,
+            height,
+            sub_count: 1,
+            sub_sum: f64::from(height),
+            avl_height: 1,
+            left: None,
+            right: None,
+        })
+    }
+
+    fn count(node: Option<&HeightNode>) -> usize {
+        node.map_or(0, |n| n.sub_count)
+    }
+
+    fn sum(node: Option<&HeightNode>) -> f64 {
+        node.map_or(0., |n| n.sub_sum)
+    }
+
+    fn avl_h(node: Option<&HeightNode>) -> i32 {
+        node.map_or(0, |n| i32::from(n.avl_height))
+    }
+
+    fn update(&mut self) {
+        self.sub_count = 1 + Self::count(self.left.as_deref()) + Self::count(self.right.as_deref());
+        self.sub_sum = f64::from(self.height)
+            + Self::sum(self.left.as_deref())
+            + Self::sum(self.right.as_deref());
+        self.avl_height =
+            (Self::avl_h(self.left.as_deref()).max(Self::avl_h(self.right.as_deref())) + 1) as u8;
+    }
+
+    fn balance_factor(&self) -> i32 {
+        Self::avl_h(self.left.as_deref()) - Self::avl_h(self.right.as_deref())
+    }
+
+    fn rotate_right(mut y: Box<Self>) -> Box<Self> {
+        let Some(mut x) = y.left.take() else {
+            return y;
+        };
+        y.left = x.right.take();
+        y.update();
+        x.right = Some(y);
+        x.update();
+        x
+    }
+
+    fn rotate_left(mut x: Box<Self>) -> Box<Self> {
+        let Some(mut y) = x.right.take() else {
+            return x;
+        };
+        x.right = y.left.take();
+        x.update();
+        y.left = Some(x);
+        y.update();
+        y
+    }
+
+    fn rebalance(mut node: Box<Self>) -> Box<Self> {
+        node.update();
+        let balance = node.balance_factor();
+        if balance > 1 {
+            if let Some(left) = node.left.take() {
+                node.left = Some(if left.balance_factor() < 0 {
+                    Self::rotate_left(left)
+                } else {
+                    left
+                });
+            }
+            Self::rotate_right(node)
+        } else if balance < -1 {
+            if let Some(right) = node.right.take() {
+                node.right = Some(if right.balance_factor() > 0 {
+                    Self::rotate_right(right)
+                } else {
+                    right
+                });
+            }
+            Self::rotate_left(node)
+        } else {
+            node
+        }
+    }
+
+    fn insert(node: Option<Box<Self>>, index: usize, height: f32) -> Box<Self> {
+        let Some(mut cur) = node else {
+            return Self::new(index, height);
+        };
+        match index.cmp(&cur.index) {
+            std::cmp::Ordering::Less => {
+                cur.left = Some(Self::insert(cur.left.take(), index, height))
+            }
+            std::cmp::Ordering::Greater => {
+                cur.right = Some(Self::insert(cur.right.take(), index, height))
+            }
+            std::cmp::Ordering::Equal => {
+                cur.height = height;
+                cur.update();
+                return cur;
+            }
+        }
+        Self::rebalance(cur)
+    }
+
+    /// Pushes the `(index, height)` of every node below `limit`, in order.
+    fn collect_lt(node: Option<Box<Self>>, limit: usize, out: &mut Vec<(usize, f32)>) {
+        let Some(mut cur) = node else {
+            return;
+        };
+        Self::collect_lt(cur.left.take(), limit, out);
+        if cur.index < limit {
+            out.push((cur.index, cur.height));
+            Self::collect_lt(cur.right.take(), limit, out);
+        }
+    }
+
+    /// A balanced tree of `sorted`, which is in index order.
+    fn build(sorted: &[(usize, f32)]) -> Option<Box<Self>> {
+        if sorted.is_empty() {
+            return None;
+        }
+        let mid = sorted.len() / 2;
+        let (index, height) = sorted[mid];
+        let mut node = Self::new(index, height);
+        node.left = Self::build(&sorted[..mid]);
+        node.right = Self::build(&sorted[mid + 1..]);
+        node.update();
+        Some(node)
+    }
+
+    /// The nodes below `limit`, rebuilt balanced. Cutting a subtree off
+    /// can unbalance a node by more than one rotation fixes, and prunes are
+    /// rare (the row count shrank), so this rebuilds in O(n).
+    fn split_lt(node: Option<Box<Self>>, limit: usize) -> Option<Box<Self>> {
+        let mut kept = Vec::with_capacity(Self::count(node.as_deref()));
+        Self::collect_lt(node, limit, &mut kept);
+        Self::build(&kept)
+    }
+}
+
+#[derive(Default)]
+struct HeightTree {
+    root: Option<Box<HeightNode>>,
+}
+
+impl HeightTree {
+    fn len(&self) -> usize {
+        HeightNode::count(self.root.as_deref())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.root.is_none()
+    }
+
+    fn sum(&self) -> f64 {
+        HeightNode::sum(self.root.as_deref())
+    }
+
+    fn clear(&mut self) {
+        self.root = None;
+    }
+
+    fn insert(&mut self, index: usize, height: Pixels) {
+        self.root = Some(HeightNode::insert(
+            self.root.take(),
+            index,
+            f32::from(height),
+        ));
+    }
+
+    fn get(&self, index: usize) -> Option<Pixels> {
+        let mut cur = self.root.as_deref();
+        while let Some(node) = cur {
+            match index.cmp(&node.index) {
+                std::cmp::Ordering::Less => cur = node.left.as_deref(),
+                std::cmp::Ordering::Greater => cur = node.right.as_deref(),
+                std::cmp::Ordering::Equal => return Some(px(node.height)),
+            }
+        }
+        None
+    }
+
+    fn max_index(&self) -> Option<usize> {
+        let mut cur = self.root.as_deref()?;
+        while let Some(right) = cur.right.as_deref() {
+            cur = right;
+        }
+        Some(cur.index)
+    }
+
+    fn prefix(&self, end: usize) -> (usize, f64) {
+        let mut measured = 0usize;
+        let mut sum = 0.0f64;
+        let mut cur = self.root.as_deref();
+        while let Some(node) = cur {
+            if node.index < end {
+                measured += HeightNode::count(node.left.as_deref()) + 1;
+                sum += HeightNode::sum(node.left.as_deref()) + f64::from(node.height);
+                cur = node.right.as_deref();
+            } else {
+                cur = node.left.as_deref();
+            }
+        }
+        (measured, sum)
+    }
+
+    fn prune(&mut self, count: usize) {
+        if self.max_index().is_some_and(|max| max >= count) {
+            self.root = HeightNode::split_lt(self.root.take(), count);
+        }
+    }
+
+    fn offset_at(&self, scrolled: f64, count: usize, average: f64) -> ListOffset {
+        let last = count.saturating_sub(1);
+        let mut base_ix = 0usize;
+        let mut base_top = 0.0f64;
+        let mut cur = self.root.as_deref();
+        while let Some(node) = cur {
+            if node.index >= count {
+                cur = node.left.as_deref();
+                continue;
+            }
+            let left_measured = HeightNode::count(node.left.as_deref());
+            let left_sum = HeightNode::sum(node.left.as_deref());
+            let left_height = left_sum + average * ((node.index - base_ix) - left_measured) as f64;
+            if scrolled < base_top + left_height {
+                cur = node.left.as_deref();
+                continue;
+            }
+            let node_top = base_top + left_height;
+            let node_height = f64::from(node.height);
+            if scrolled < node_top + node_height {
+                return ListOffset {
+                    item_ix: node.index,
+                    offset_in_item: px((scrolled - node_top) as f32),
+                };
+            }
+            base_ix = node.index + 1;
+            base_top = node_top + node_height;
+            cur = node.right.as_deref();
+        }
+        if base_ix > last {
+            let height = self.get(last).map_or(average, f64::from);
+            return ListOffset {
+                item_ix: last,
+                offset_in_item: px(height.min(scrolled - (base_top - height)).max(0.) as f32),
+            };
+        }
+        let rows = ((scrolled - base_top) / average).max(0.).floor() as usize;
+        let item_ix = (base_ix + rows).min(last);
+        ListOffset {
+            item_ix,
+            offset_in_item: px(
+                (scrolled - base_top - average * (item_ix - base_ix) as f64).max(0.) as f32,
+            ),
+        }
+    }
+}
+
 #[derive(Default)]
 struct ScrollbarModel {
     viewport: Bounds<Pixels>,
     /// Row heights measured so far, by index. Prepends shift the indices, so
     /// after one a measured height may stand for a neighbouring row until the
-    /// rows are measured again; the map is not rekeyed. Heights at or past
+    /// rows are measured again; the tree is not rekeyed. Heights at or past
     /// the item count are dropped when the list shrinks, so a list that
     /// empties and refills measures its rows again.
-    heights: BTreeMap<usize, Pixels>,
-    /// The sum of `heights`, kept with it so the content height is O(1).
-    height_sum: Pixels,
+    heights: HeightTree,
     /// The list's padding above the first row and below the last.
     inset: Pixels,
     count: usize,
@@ -190,20 +459,24 @@ struct ScrollbarModel {
 }
 
 impl ScrollbarModel {
+    fn record(&mut self, index: usize, height: Pixels) {
+        self.heights.insert(index, height);
+    }
+
+    fn prune(&mut self, count: usize) {
+        self.heights.prune(count);
+    }
+
     fn average_row_height(&self) -> Option<Pixels> {
-        (!self.heights.is_empty()).then(|| self.height_sum / self.heights.len() as f32)
+        (!self.heights.is_empty())
+            .then(|| px((self.heights.sum() / self.heights.len() as f64) as f32))
     }
 
     /// The estimated height of rows `0..end`: measured rows at their height,
     /// the others at the average.
     fn height_before(&self, end: usize, average: Pixels) -> Pixels {
-        let (measured, sum) = self
-            .heights
-            .range(..end)
-            .fold((0, px(0.)), |(count, sum), (_, height)| {
-                (count + 1, sum + *height)
-            });
-        sum + average * (end - measured) as f32
+        let (measured, sum) = self.heights.prefix(end);
+        px((sum + f64::from(average) * (end - measured) as f64) as f32)
     }
 
     fn content_height(&self) -> Pixels {
@@ -214,11 +487,12 @@ impl ScrollbarModel {
             Some(average) if self.count > 0 => {
                 let rows_height = if self
                     .heights
-                    .keys()
-                    .next_back()
-                    .is_none_or(|&last| last < self.count)
+                    .max_index()
+                    .is_none_or(|last| last < self.count)
                 {
-                    self.height_sum + average * (self.count - self.heights.len()) as f32
+                    px((self.heights.sum()
+                        + f64::from(average) * (self.count - self.heights.len()) as f64)
+                        as f32)
                 } else {
                     self.height_before(self.count, average)
                 };
@@ -257,39 +531,8 @@ impl ScrollbarModel {
     /// The row `scrolled` pixels down the estimated content, and how far into
     /// it: exact through measured rows, at the average through the others.
     fn offset_at(&self, scrolled: Pixels, average: Pixels) -> ListOffset {
-        let last = self.count.saturating_sub(1);
-        let mut top = px(0.);
-        let mut next = 0;
-        for (&index, &height) in self.heights.range(..self.count) {
-            let gap = average * (index - next) as f32;
-            if scrolled < top + gap {
-                break;
-            }
-            top += gap;
-            if scrolled < top + height {
-                return ListOffset {
-                    item_ix: index,
-                    offset_in_item: scrolled - top,
-                };
-            }
-            top += height;
-            next = index + 1;
-        }
-        // Past the last row, as when a drag's frozen estimate is taller than
-        // the rows turned out to be: the end of the last row.
-        if next > last {
-            let height = self.row_height(last, average);
-            return ListOffset {
-                item_ix: last,
-                offset_in_item: height.min(scrolled - (top - height)).max(px(0.)),
-            };
-        }
-        let rows = ((scrolled - top) / average).max(0.).floor() as usize;
-        let item_ix = (next + rows).min(last);
-        ListOffset {
-            item_ix,
-            offset_in_item: (scrolled - top - average * (item_ix - next) as f32).max(px(0.)),
-        }
+        self.heights
+            .offset_at(f64::from(scrolled), self.count, f64::from(average))
     }
 
     /// `from` moved by `distance` pixels: exact through measured rows, which
@@ -315,7 +558,7 @@ impl ScrollbarModel {
 
     /// Row `index`'s measured height, or `average` for a row not measured.
     fn row_height(&self, index: usize, average: Pixels) -> Pixels {
-        self.heights.get(&index).copied().unwrap_or(average)
+        self.heights.get(index).unwrap_or(average)
     }
 
     /// Asks for the position `scrolled` pixels down the estimated content. A
@@ -386,11 +629,7 @@ impl MessageListScrollbar {
     }
 
     fn measure(&self, index: usize, height: Pixels) {
-        let mut model = self.0.borrow_mut();
-        if let Some(previous) = model.heights.insert(index, height) {
-            model.height_sum -= previous;
-        }
-        model.height_sum += height;
+        self.0.borrow_mut().record(index, height);
     }
 
     fn capture(
@@ -405,7 +644,6 @@ impl MessageListScrollbar {
             if model.viewport.size.width != viewport.size.width {
                 // Rows reflow at a new width; measure them again.
                 model.heights.clear();
-                model.height_sum = px(0.);
             }
             std::mem::take(&mut model.laid_out)
         };
@@ -418,10 +656,7 @@ impl MessageListScrollbar {
         model.viewport = viewport;
         let count = state.item_count();
         model.count = count;
-        let pruned = model.heights.split_off(&count);
-        for height in pruned.into_values() {
-            model.height_sum -= height;
-        }
+        model.prune(count);
         model.top = state.logical_scroll_top();
         model.at_end = !state.is_scrolled_up();
         // A drag goes on from where the list really is, as it laid out the
@@ -1357,8 +1592,7 @@ mod tests {
             ..ScrollbarModel::default()
         };
         for (index, height) in [(0, px(40.)), (1, px(60.)), (2, px(30.))] {
-            model.heights.insert(index, height);
-            model.height_sum += height;
+            model.record(index, height);
         }
         let average = model.average_row_height().unwrap();
         for scrolled in [px(130.), px(131.), px(500.)] {
@@ -1545,8 +1779,7 @@ mod tests {
             ..Default::default()
         };
         for (ix, h) in [(0, 40.), (5, 80.), (50, 120.), (99, 60.)] {
-            model.heights.insert(ix, px(h));
-            model.height_sum += px(h);
+            model.record(ix, px(h));
         }
         let average = model.average_row_height().expect("has heights");
         assert_eq!(
@@ -1563,10 +1796,7 @@ mod tests {
                 .max(model.viewport.size.height)
         );
         // Pruning as capture() does removes stale entries and restores height_sum.
-        let pruned = model.heights.split_off(&model.count);
-        for height in pruned.into_values() {
-            model.height_sum -= height;
-        }
+        model.prune(model.count);
         assert_eq!(model.heights.len(), 2);
         let average = model.average_row_height().expect("has heights");
         assert_eq!(
@@ -1574,6 +1804,128 @@ mod tests {
             (model.height_before(model.count, average) + model.inset * 2.)
                 .max(model.viewport.size.height)
         );
+    }
+
+    /// Checks every node's cached count, sum and height, and the AVL
+    /// balance invariant; returns the subtree's height.
+    fn assert_balanced(node: Option<&HeightNode>) -> i32 {
+        let Some(node) = node else {
+            return 0;
+        };
+        let left = assert_balanced(node.left.as_deref());
+        let right = assert_balanced(node.right.as_deref());
+        assert!(
+            (left - right).abs() <= 1,
+            "node {} unbalanced: {left} vs {right}",
+            node.index
+        );
+        assert_eq!(i32::from(node.avl_height), left.max(right) + 1);
+        assert_eq!(
+            node.sub_count,
+            1 + HeightNode::count(node.left.as_deref()) + HeightNode::count(node.right.as_deref())
+        );
+        assert!(node.left.as_deref().is_none_or(|l| l.index < node.index));
+        assert!(node.right.as_deref().is_none_or(|r| r.index > node.index));
+        left.max(right) + 1
+    }
+
+    #[test]
+    fn height_tree_matches_btreemap_reference() {
+        let mut tree = HeightTree::default();
+        let mut reference = std::collections::BTreeMap::<usize, f32>::new();
+        let mut seed = 0x1234_5678_9abc_def0_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed
+        };
+        for step in 0..1000 {
+            let ix = (next() % 500) as usize;
+            let h = 20.0 + ((next() % 180) as f32);
+            tree.insert(ix, px(h));
+            reference.insert(ix, h);
+            if step % 40 == 39 {
+                // Mostly small cuts off the top, as when rows go, sometimes
+                // deep ones.
+                let max = reference.keys().next_back().copied().unwrap_or(0);
+                let limit = if next() % 4 == 0 {
+                    (next() % 450) as usize
+                } else {
+                    max.saturating_sub((next() % 40) as usize)
+                };
+                tree.prune(limit);
+                reference.split_off(&limit);
+            }
+            assert_balanced(tree.root.as_deref());
+            assert_eq!(tree.len(), reference.len());
+            assert_eq!(tree.max_index(), reference.keys().next_back().copied());
+            let ref_sum: f64 = reference.values().map(|&v| f64::from(v)).sum();
+            assert!((tree.sum() - ref_sum).abs() < 1e-6);
+            if step % 5 == 0 {
+                let end = (next() % 550) as usize;
+                let ref_prefix = reference
+                    .range(..end)
+                    .fold((0usize, 0.0f64), |(c, s), (_, &v)| {
+                        (c + 1, s + f64::from(v))
+                    });
+                let got = tree.prefix(end);
+                assert_eq!(got.0, ref_prefix.0);
+                assert!((got.1 - ref_prefix.1).abs() < 1e-6);
+
+                // Below the largest index too, so rows at or past `count`
+                // are skipped.
+                let count = 1 + (next() % 550) as usize;
+                let avg = if reference.is_empty() {
+                    40.0
+                } else {
+                    ref_sum / reference.len() as f64
+                };
+                let scrolled = (next() % 40_000) as f64;
+                let got_off = tree.offset_at(scrolled, count, avg);
+                let mut top = 0.0f64;
+                let mut nxt = 0usize;
+                let last = count - 1;
+                let mut expected = None;
+                for (&i, &ht) in reference.range(..count) {
+                    let gap = avg * (i - nxt) as f64;
+                    if scrolled < top + gap {
+                        break;
+                    }
+                    top += gap;
+                    if scrolled < top + f64::from(ht) {
+                        expected = Some(ListOffset {
+                            item_ix: i,
+                            offset_in_item: px((scrolled - top) as f32),
+                        });
+                        break;
+                    }
+                    top += f64::from(ht);
+                    nxt = i + 1;
+                }
+                let expected = expected.unwrap_or_else(|| {
+                    if nxt > last {
+                        let ht = reference.get(&last).map_or(avg, |&v| f64::from(v));
+                        ListOffset {
+                            item_ix: last,
+                            offset_in_item: px(ht.min(scrolled - (top - ht)).max(0.) as f32),
+                        }
+                    } else {
+                        let rows = ((scrolled - top) / avg).max(0.).floor() as usize;
+                        let item_ix = (nxt + rows).min(last);
+                        ListOffset {
+                            item_ix,
+                            offset_in_item: px(
+                                (scrolled - top - avg * (item_ix - nxt) as f64).max(0.) as f32
+                            ),
+                        }
+                    }
+                });
+                assert_eq!(got_off.item_ix, expected.item_ix);
+                assert!(
+                    (f32::from(got_off.offset_in_item) - f32::from(expected.offset_in_item)).abs()
+                        < 1e-2
+                );
+            }
+        }
     }
 
     fn scrolled_px(scrollbar: &MessageListScrollbar) -> Pixels {

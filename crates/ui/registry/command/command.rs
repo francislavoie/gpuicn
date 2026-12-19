@@ -248,28 +248,45 @@ impl CommandState {
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        let query = self.input.read(cx).value().to_lowercase();
-        let mut groups: Vec<(Option<SharedString>, Vec<usize>)> = Vec::new();
+        let raw_query = self.filter.then(|| self.input.read(cx).value());
+        let query = prepare_query(raw_query.as_ref().map_or("", |raw| raw.as_ref()));
+        let query_ascii = query.is_ascii();
+        let mut ungrouped: Vec<usize> = Vec::new();
+        let mut grouped: Vec<Vec<usize>> = Vec::new();
+        let mut group_ix: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut last_group: Option<(&str, usize)> = None;
         for (index, item) in self.items.iter().enumerate() {
-            if self.filter && !matches_query(item, &query) {
+            if self.filter && !matches_query_prepared(item, &query, query_ascii) {
                 continue;
             }
-            match groups.iter_mut().find(|(group, _)| *group == item.group) {
-                Some((_, members)) => members.push(index),
-                None => groups.push((item.group.clone(), vec![index])),
+            match item.group.as_deref() {
+                None => ungrouped.push(index),
+                Some(group) => {
+                    let slot = if let Some((last, ix)) = last_group
+                        && last == group
+                    {
+                        ix
+                    } else if let Some(&ix) = group_ix.get(group) {
+                        last_group = Some((group, ix));
+                        ix
+                    } else {
+                        let ix = grouped.len();
+                        grouped.push(Vec::new());
+                        group_ix.insert(group, ix);
+                        last_group = Some((group, ix));
+                        ix
+                    };
+                    grouped[slot].push(index);
+                }
             }
         }
         // Ungrouped items come first, as in cmdk.
-        groups.sort_by_key(|(group, _)| group.is_some());
-        self.rows = groups
-            .into_iter()
-            .flat_map(|(group, members)| {
-                let heading = group.is_some().then(|| Row::Heading(members[0]));
-                heading
-                    .into_iter()
-                    .chain(members.into_iter().map(Row::Item))
-            })
-            .collect();
+        self.rows.clear();
+        self.rows.extend(ungrouped.into_iter().map(Row::Item));
+        for members in grouped {
+            self.rows.push(Row::Heading(members[0]));
+            self.rows.extend(members.into_iter().map(Row::Item));
+        }
         let first = self.enabled_items().next();
         self.highlighted = first;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -336,14 +353,27 @@ fn contains_ignore_ascii_case(text: &str, query: &str) -> bool {
         .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
 }
 
-/// Case-insensitive match against the label or keywords: a substring, or the
-/// query's characters in order, so `"gnrl"` finds "general". `query` must
-/// already be lowercase, as `refilter` makes it; only the text is folded.
-fn matches_query(item: &CommandItem, query: &str) -> bool {
+/// Lowercases the query once per refilter, so every label and keyword is
+/// compared against the same folded form whichever side is ASCII. Borrows when
+/// the query is already lowercase ASCII.
+fn prepare_query(raw: &str) -> std::borrow::Cow<'_, str> {
+    if raw.is_ascii() {
+        if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(raw.to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        }
+    } else {
+        std::borrow::Cow::Owned(raw.to_lowercase())
+    }
+}
+
+/// `query` must come from [`prepare_query`]. An ASCII query and ASCII text
+/// compare bytes ignoring ASCII case; otherwise the text is lowercased.
+fn matches_query_prepared(item: &CommandItem, query: &str, query_ascii: bool) -> bool {
     if query.is_empty() {
         return true;
     }
-    let query_ascii = query.is_ascii();
     let subsequence = |text: &str| {
         let mut text = text.chars();
         query.chars().all(|wanted| text.any(|c| c == wanted))
@@ -359,11 +389,22 @@ fn matches_query(item: &CommandItem, query: &str) -> bool {
         .any(|text| {
             if query_ascii && text.is_ascii() {
                 contains_ignore_ascii_case(text, query) || ascii_subsequence(text)
+            } else if !query_ascii && text.is_ascii() {
+                false
             } else {
                 let lower = text.to_lowercase();
                 lower.contains(query) || subsequence(&lower)
             }
         })
+}
+
+/// Case-insensitive match against the label or keywords: a substring, or the
+/// query's characters in order, so `"gnrl"` finds "general".
+#[cfg(test)]
+fn matches_query(item: &CommandItem, query: &str) -> bool {
+    let query = prepare_query(query);
+    let query_ascii = query.is_ascii();
+    matches_query_prepared(item, &query, query_ascii)
 }
 
 impl EventEmitter<CommandEvent> for CommandState {}
@@ -683,6 +724,29 @@ mod tests {
         assert!(matches_query(&item, "gnrl"));
         assert!(matches_query(&item, "square"));
         assert!(!matches_query(&item, "random"));
+    }
+
+    #[test]
+    fn query_case_folds_whichever_side_is_ascii() {
+        // Uppercase ASCII query against non-ASCII label and keyword.
+        let cafe = CommandItem::new("cafe", "Café chat").keywords(["Crème brûlée"]);
+        assert!(matches_query(&cafe, "Caf"));
+        assert!(matches_query(&cafe, "CAF"));
+        assert!(matches_query(&cafe, "CRM")); // subsequence of the keyword
+        assert!(matches_query(&cafe, "CHAT"));
+        assert!(!matches_query(&cafe, "Tea"));
+        // Non-ASCII query, any case, against non-ASCII text.
+        assert!(matches_query(&cafe, "CAFÉ"));
+        assert!(matches_query(&cafe, "BRÛLÉE"));
+        // Non-ASCII query against an ASCII label, and the ASCII fast path.
+        let general = CommandItem::new("general", "General").keywords(["Town Square"]);
+        assert!(!matches_query(&general, "Généra"));
+        assert!(matches_query(&general, "GENERAL"));
+        assert!(matches_query(&general, "town"));
+        assert!(matches_query(&general, "TWN SQ"));
+        // A non-ASCII uppercase that lowercases to ASCII (Kelvin sign).
+        let kitchen = CommandItem::new("kitchen", "Kitchen");
+        assert!(matches_query(&kitchen, "\u{212A}IT"));
     }
 
     #[test]

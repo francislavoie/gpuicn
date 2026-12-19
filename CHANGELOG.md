@@ -14,6 +14,11 @@ Notable changes to gpuicn. Detailed notes for each release are in
 - Tooltip: a press or scroll on an anchored tooltip's trigger hides the tooltip in the capture phase, so it hides even when a control inside the trigger stops the event. Where triggers cover the very same bounds, the one painted last shows its tooltip.
 - Input and Textarea: the element's props (disabled, read-only, label, theme colors, text alignment and the right-click menu) are pushed into the input state only when they change, not on every frame. A change made directly on the state, such as `set_disabled` or `set_editor_style`, now sticks until the element's props change.
 - Theme: `primitives::image_id` gives a different id to each kind of `ImageSource` (`gpuicn-image-resource`, `-render`, `-data` and `-custom`) instead of one hashed `gpuicn-image` id. Code that matched on the old id must use the new ones.
+- Select: the list of options is virtualized, so a Select, Combobox or Autocomplete with thousands of options opens and filters without building a row for each. Opening it, or moving with the arrow keys, Home or End, scrolls the highlighted option into view. Filtering caches its result until the query or the options change.
+- GIF Picker: only the GIFs on or near the screen are drawn, and the grid's layout is kept between frames and extended as more GIFs load. A GIF scrolled off the screen and back starts its animation again.
+- Markdown: a table cell or heading holding only plain, bold, italic or struck-through text is drawn as styled text without a nested Markdown view, when the app sets no `MarkdownBlocks::inline` renderer. With one, the renderer still draws every cell and heading.
+- Message List: the scrollbar keeps the measured row heights in a balanced tree, so its position and the row under a drag are found in logarithmic time in long transcripts.
+- Command: filtering groups the matching items in one pass, and compares ASCII labels without allocating.
 
 ### Removed
 

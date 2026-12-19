@@ -6,6 +6,7 @@ use super::{
     theme::{UiText, UiTheme, apply_style, locale},
 };
 use gpui_icons::{LucideIcon, lucide};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::base::{
     Button, ElementExt as _, Placement, Positioner, Select as BaseSelect,
     actions::{SelectDown, SelectUp},
@@ -13,8 +14,8 @@ use gpui_kit::base::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, uniform_list,
 };
 
 #[derive(Clone)]
@@ -59,6 +60,8 @@ pub enum Mode {
     Combobox,
     Autocomplete,
 }
+type VisibleCache = (Mode, SharedString, u64, Vec<usize>);
+
 /// Own the state and subscribe to `SelectEvent::Change` for committed values.
 pub struct SelectState {
     items: Vec<SelectItem>,
@@ -68,7 +71,9 @@ pub struct SelectState {
     bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
     open: bool,
     highlighted: Option<usize>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
+    items_version: u64,
+    visible_cache: std::cell::RefCell<Option<VisibleCache>>,
     mode: Mode,
     presented: bool,
     editor_ready: bool,
@@ -97,10 +102,8 @@ impl SelectState {
             cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
                 InputEvent::Change if !this.disabled => {
                     this.open = true;
-                    this.highlighted = this
-                        .visible(cx)
-                        .into_iter()
-                        .find(|&i| !this.items[i].disabled);
+                    let visible = this.visible(cx);
+                    this.highlighted = visible.into_iter().find(|&i| !this.items[i].disabled);
                     cx.notify();
                 }
                 InputEvent::Blur => this.set_open(false, window, cx),
@@ -114,7 +117,9 @@ impl SelectState {
             bounds: Default::default(),
             open: false,
             highlighted: None,
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
+            items_version: 0,
+            visible_cache: std::cell::RefCell::new(None),
             mode: Mode::Select,
             presented: false,
             editor_ready: false,
@@ -228,6 +233,8 @@ impl SelectState {
             .and_then(|index| self.items.get(index))
             .map(|item| item.value.clone());
         self.items = items.into_iter().collect();
+        self.items_version = self.items_version.wrapping_add(1);
+        *self.visible_cache.borrow_mut() = None;
         let visible = self.visible(cx);
         self.highlighted = highlighted
             .and_then(|value| {
@@ -311,15 +318,44 @@ impl SelectState {
         if self.mode == Mode::Select {
             return (0..self.items.len()).collect();
         }
-        let query = self.input.read(cx).value().to_lowercase();
-        if query.is_empty() {
+        let raw_query = self.input.read(cx).value();
+        if raw_query.is_empty() {
             return (0..self.items.len()).collect();
         }
-        self.items
+        if let Some((mode, cached_query, version, indices)) = self.visible_cache.borrow().as_ref()
+            && *mode == self.mode
+            && *cached_query == raw_query
+            && *version == self.items_version
+        {
+            return indices.clone();
+        }
+        // Bytes compared ignoring ASCII case when the query and the label are
+        // both ASCII; otherwise both lowercased, so folds such as the Kelvin
+        // sign to `k` still match.
+        let query = raw_query.to_lowercase();
+        let query_ascii = raw_query.is_ascii();
+        let needle = raw_query.as_bytes();
+        let indices: Vec<usize> = self
+            .items
             .iter()
             .enumerate()
-            .filter_map(|(i, item)| item.label.to_lowercase().contains(&query).then_some(i))
-            .collect()
+            .filter_map(|(i, item)| {
+                let found = if query_ascii && item.label.is_ascii() {
+                    item.label.len() >= needle.len()
+                        && item
+                            .label
+                            .as_bytes()
+                            .windows(needle.len())
+                            .any(|w| w.eq_ignore_ascii_case(needle))
+                } else {
+                    item.label.to_lowercase().contains(&query)
+                };
+                found.then_some(i)
+            })
+            .collect();
+        *self.visible_cache.borrow_mut() =
+            Some((self.mode, raw_query, self.items_version, indices.clone()));
+        indices
     }
     fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled && open {
@@ -342,7 +378,12 @@ impl SelectState {
                     !self.items[i].disabled
                         && (self.multiple || Some(&self.items[i].value) == self.value.as_ref())
                 })
-                .or_else(|| visible.into_iter().find(|&i| !self.items[i].disabled));
+                .or_else(|| visible.iter().copied().find(|&i| !self.items[i].disabled));
+            if let Some(target) = self.highlighted
+                && let Some(row) = visible.iter().position(|&i| i == target)
+            {
+                self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            }
         } else {
             self.sync_editor(window, cx);
         }
@@ -376,7 +417,7 @@ impl SelectState {
         };
         self.highlighted = Some(enabled[next]);
         if let Some(row) = visible.iter().position(|i| *i == enabled[next]) {
-            self.scroll.scroll_to_item(row);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         }
         cx.notify();
     }
@@ -627,6 +668,153 @@ mod tests {
             });
         });
     }
+
+    #[gpui_kit::test]
+    fn filtering_ignores_case_whichever_side_is_ascii(cx: &mut gpui_kit::TestAppContext) {
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            super::super::theme::init(cx);
+            let state = cx.new(|cx| {
+                SelectState::new(
+                    [
+                        SelectItem::new("cafe", "Café"),
+                        SelectItem::new("kelvin", "\u{212A}elvin"),
+                        SelectItem::new("general", "General"),
+                    ],
+                    window,
+                    cx,
+                )
+            });
+            state.update(cx, |state, cx| {
+                state.mode = Mode::Combobox;
+                state.editor_ready = true;
+                state.set_open(true, window, cx);
+                for (query, expected) in [
+                    ("CAF", vec![0]),
+                    ("CAFÉ", vec![0]),
+                    ("kel", vec![1]),
+                    ("GEN", vec![2]),
+                    ("É", vec![0]),
+                    ("\u{212A}", vec![1]),
+                ] {
+                    state
+                        .input
+                        .update(cx, |input, cx| input.set_value(query, window, cx));
+                    assert_eq!(state.visible(cx), expected, "query {query:?}");
+                }
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn large_select_virtualizes_and_navigates(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        cx.update(super::super::theme::init);
+        struct Host(Entity<SelectState>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(gpui_kit::px(300.)).child(Select::new(&self.0))
+            }
+        }
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| {
+                SelectState::new(
+                    (0..5000).map(|i| SelectItem::new(format!("v-{i}"), format!("Option {i}"))),
+                    window,
+                    cx,
+                )
+            });
+            Host(state)
+        });
+        host.read_with(cx, |host, _| host.0.clone())
+            .update(cx, |state, cx| {
+                state.highlighted = None;
+                state.open = true;
+                cx.notify();
+            });
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            assert_eq!(window.find_all_by_label("Option 0").len(), 1);
+            assert_eq!(window.find_all_by_label("Option 4999").len(), 0);
+        });
+        let state = host.read_with(cx, |host, _| host.0.clone());
+
+        // Opening with a value far down the list scrolls it into view.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_open(false, window, cx);
+                state.set_value(Some("v-4000".into()), window, cx);
+                state.set_open(true, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(state.read(cx).highlighted, Some(4000));
+            let row = window.find_by_label("Option 4000");
+            let list = &window.find_all_by_role(Role::ListBox)[0];
+            assert!(
+                list.bounds().top() <= row.bounds().top()
+                    && row.bounds().bottom() <= list.bounds().bottom(),
+                "the chosen row is in view: {:?} in {:?}",
+                row.bounds(),
+                list.bounds()
+            );
+            assert!(window.find_all_by_label("Option 0").is_empty());
+        });
+
+        // Up from the first row, pressed with focus on the select, wraps to
+        // the last row and scrolls to it.
+        cx.update(|window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_open(false, window, cx);
+                state.set_value(None, window, cx);
+                state.set_open(true, window, cx);
+            });
+            window.focus(&state.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(state.read(cx).highlighted, Some(0));
+            assert_eq!(window.find_all_by_label("Option 0").len(), 1);
+        });
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(state.read(cx).highlighted, Some(4999));
+            let row = window.find_by_label("Option 4999");
+            let list = &window.find_all_by_role(Role::ListBox)[0];
+            assert!(
+                row.bounds().bottom() <= list.bounds().bottom(),
+                "the last row is in view: {:?} in {:?}",
+                row.bounds(),
+                list.bounds()
+            );
+        });
+
+        // While loading, the status row and the rows together stay inside
+        // the popup: End scrolls the last row to the bottom of the rows,
+        // which end inside the popup.
+        cx.update(|_, cx| state.update(cx, |state, cx| state.set_loading(true, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(state.read(cx).highlighted, Some(4999));
+            let list = &window.find_all_by_role(Role::ListBox)[0];
+            let lowest = window
+                .find_all_by_role(Role::ListBoxOption)
+                .iter()
+                .map(|row| row.bounds().bottom())
+                .fold(gpui_kit::px(0.), gpui_kit::Pixels::max);
+            assert!(
+                lowest <= list.bounds().bottom(),
+                "rows end at {lowest:?}, below the popup {:?}",
+                list.bounds()
+            );
+        });
+    }
 }
 impl Focusable for SelectState {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -803,14 +991,19 @@ impl Render for SelectState {
         };
         let mut content = div().w_full().child(trigger);
         if self.open && !self.disabled {
+            let visible = self.visible(cx);
+            let visible_len = visible.len();
+            let row_h = theme.space(8.);
+            let max_rows_h = theme.space(60.) - theme.space(2.) - gpui_kit::px(2.);
             let mut list = div()
                 .id((id.clone(), "list"))
+                .test_support()
                 .role(Role::ListBox)
                 .aria_label(self.label.clone())
                 .w(self.bounds.size.width.max(theme.space(48.)))
                 .max_h(theme.space(60.))
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
+                .flex()
+                .flex_col()
                 .rounded(theme.radius.lg)
                 .border_1()
                 .border_color(colors.border)
@@ -821,12 +1014,12 @@ impl Render for SelectState {
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                     this.set_open(false, window, cx);
                 }));
-            let visible = self.visible(cx);
             if visible.is_empty() || self.loading {
                 list = list.child(
                     div()
                         .id((id.clone(), "status"))
                         .role(Role::Status)
+                        .flex_shrink_0()
                         .p(theme.space(3.))
                         .text_color(colors.muted_foreground)
                         .child(if self.loading {
@@ -836,43 +1029,68 @@ impl Render for SelectState {
                         }),
                 );
             }
-            for i in visible {
-                let item = &self.items[i];
-                let chosen = self.is_chosen(&item.value);
-                list = list.child(
-                    Button::new((id.clone(), item.value.clone()))
-                        .role(Role::ListBoxOption)
-                        .focusable(false)
-                        .disabled(item.disabled)
-                        .accessibility_label(item.label.clone())
-                        .aria_selected(chosen)
-                        .w_full()
-                        .justify_start()
-                        .h(theme.space(8.))
-                        .px(theme.space(1.5))
-                        .rounded(theme.radius.sm)
-                        .when(Some(i) == self.highlighted, |b| b.bg(colors.muted))
-                        .when(item.disabled, |b| b.opacity(0.5).cursor_not_allowed())
-                        .on_hover(cx.listener(move |this, hovered, _, cx| {
-                            if *hovered && !this.items[i].disabled && this.highlighted != Some(i) {
-                                this.highlighted = Some(i);
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.choose(i, window, cx)),
-                        )
-                        .child(item.label.clone())
-                        .when(self.multiple && chosen, |row| {
-                            row.child(
-                                div().flex_1().flex().justify_end().child(
-                                    lucide(LucideIcon::Check)
-                                        .size(theme.space(4.))
-                                        .text_color(colors.foreground),
-                                ),
-                            )
-                        }),
-                );
+            if visible_len > 0 {
+                let row_id = id.clone();
+                let row_theme = theme.clone();
+                let visible = std::rc::Rc::new(visible);
+                let rows = uniform_list(
+                    (id.clone(), "rows"),
+                    visible_len,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        range
+                            .filter_map(|row_ix| {
+                                let &i = visible.get(row_ix)?;
+                                let item = &this.items[i];
+                                let chosen = this.is_chosen(&item.value);
+                                Some(
+                                    Button::new((row_id.clone(), item.value.clone()))
+                                        .role(Role::ListBoxOption)
+                                        .focusable(false)
+                                        .disabled(item.disabled)
+                                        .accessibility_label(item.label.clone())
+                                        .aria_selected(chosen)
+                                        .w_full()
+                                        .justify_start()
+                                        .h(row_h)
+                                        .px(row_theme.space(1.5))
+                                        .rounded(row_theme.radius.sm)
+                                        .when(Some(i) == this.highlighted, |b| {
+                                            b.bg(row_theme.colors.muted)
+                                        })
+                                        .when(item.disabled, |b| {
+                                            b.opacity(0.5).cursor_not_allowed()
+                                        })
+                                        .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                            if *hovered
+                                                && !this.items[i].disabled
+                                                && this.highlighted != Some(i)
+                                            {
+                                                this.highlighted = Some(i);
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.choose(i, window, cx)
+                                        }))
+                                        .child(item.label.clone())
+                                        .when(this.multiple && chosen, |row| {
+                                            row.child(
+                                                div().flex_1().flex().justify_end().child(
+                                                    lucide(LucideIcon::Check)
+                                                        .size(row_theme.space(4.))
+                                                        .text_color(row_theme.colors.foreground),
+                                                ),
+                                            )
+                                        }),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .w_full()
+                .h((row_h * visible_len as f32).min(max_rows_h));
+                list = list.child(rows);
             }
             content = content.child(
                 gpui_kit::deferred(
