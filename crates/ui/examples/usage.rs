@@ -1115,6 +1115,12 @@ mod attachment {
                     .meta("PDF · 2.4 MB")
                     .status(AttachmentStatus::Uploading(progress))
                     .on_remove(|_, _, _| {}),
+                // A card whose click opens a preview keeps Download a click away.
+                Attachment::new("post.notes", "notes.pdf")
+                    .icon(LucideIcon::FileText)
+                    .meta("PDF · 180 KB")
+                    .on_click(|_, _, _| {})
+                    .action(LucideIcon::Download, "Download", |_, _, _| {}),
                 // Reserve the image's box from its metadata before it loads.
                 Attachment::new("post.screenshot", "screenshot.png")
                     .image("cache/screenshot.png")

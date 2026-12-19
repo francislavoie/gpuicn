@@ -6,6 +6,10 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+### Added
+
+- Attachment: `Attachment::action(icon, label, on_click)` adds a small button of the application's own inside the card, at its end, such as Download on a card whose click opens a preview. It is vertically centred on a file card and sits in the top corner of an image beside Remove. `label` is its tooltip and accessible name, Tab reaches it, and its click is its own: the card's `on_click` doesn't run.
+
 ### Changed
 
 - Attachment: a file card that cuts its name off with an ellipsis names the file in full in a tooltip on hover, with the usual delay. The card measures the name against the room it got, so a name that fits shows no tooltip, and an image card, which shows no name, never does.

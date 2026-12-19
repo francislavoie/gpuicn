@@ -1,4 +1,5 @@
-//! Nova file and image attachment cards with upload progress, retry and remove.
+//! Nova file and image attachment cards with upload progress, retry and remove,
+//! and an optional action of the application's own, such as Download.
 
 use std::rc::Rc;
 
@@ -50,6 +51,15 @@ pub struct Attachment {
     on_remove: Option<Handler>,
     on_retry: Option<Handler>,
     on_secondary: Option<SecondaryHandler>,
+    action: Option<Action>,
+}
+
+/// A button of the application's own on the card: its icon, its label
+/// (the tooltip and the accessible name) and what it does.
+struct Action {
+    icon: LucideIcon,
+    label: SharedString,
+    handler: Handler,
 }
 
 impl Attachment {
@@ -70,6 +80,7 @@ impl Attachment {
             on_remove: None,
             on_retry: None,
             on_secondary: None,
+            action: None,
         }
     }
     /// Sets the secondary line, such as "PDF · 2.4 MB".
@@ -137,6 +148,25 @@ impl Attachment {
         handler: impl Fn(&gpui_kit::MouseUpEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_secondary = Some(Rc::new(handler));
+        self
+    }
+    /// Adds a small button of the application's own inside the card, at its
+    /// end: vertically centred on a file card, in the top corner of an
+    /// image. `label` is its tooltip and accessible name. Use it for what a
+    /// click on the card doesn't do, such as Download on a card whose click
+    /// opens a preview. Its click is its own: the card's `on_click` doesn't
+    /// run.
+    pub fn action(
+        mut self,
+        icon: LucideIcon,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some(Action {
+            icon,
+            label: label.into(),
+            handler: Rc::new(handler),
+        });
         self
     }
     /// Adds a Retry button while the upload has failed.
@@ -214,6 +244,24 @@ impl RenderOnce for Attachment {
                 handler,
                 &theme,
             )
+        });
+        let action = self.action.as_ref().map(|action| {
+            let (handler, label) = (action.handler.clone(), action.label.clone());
+            div()
+                .flex_shrink_0()
+                .rounded_md()
+                .child(icon_button(
+                    (self.id.clone(), "action").into(),
+                    action.icon,
+                    label.clone(),
+                    Rc::new(move |event, window, cx| {
+                        // The card's own click doesn't follow.
+                        cx.stop_propagation();
+                        handler(event, window, cx)
+                    }),
+                    &theme,
+                ))
+                .anchored_tooltip(move |_, cx| text_tooltip(label.clone(), cx))
         });
         let retry = self.on_retry.clone().filter(|_| failed).map(|handler| {
             icon_button(
@@ -353,15 +401,25 @@ impl RenderOnce for Attachment {
                             }),
                     )
                 })
-                .children(remove.map(|remove| {
-                    div()
-                        .absolute()
-                        .top(theme.space(1.))
-                        .inset_end(dir, theme.space(1.))
-                        .rounded_md()
-                        .bg(colors.background.opacity(0.9))
-                        .child(remove)
-                }))
+                .when(remove.is_some() || action.is_some(), |root| {
+                    root.child(
+                        div()
+                            .absolute()
+                            .top(theme.space(1.))
+                            .inset_end(dir, theme.space(1.))
+                            .flex_row_in(dir)
+                            .gap(theme.space(1.))
+                            .children(
+                                action.map(|action| action.bg(colors.background.opacity(0.9))),
+                            )
+                            .children(remove.map(|remove| {
+                                div()
+                                    .rounded_md()
+                                    .bg(colors.background.opacity(0.9))
+                                    .child(remove)
+                            })),
+                    )
+                })
                 .children(progress_bar)
                 .into_any_element(),
             None => root
@@ -430,6 +488,7 @@ impl RenderOnce for Attachment {
                                 .child(description)
                         })),
                 )
+                .children(action)
                 .children(retry)
                 .children(remove)
                 .children(progress_bar)
@@ -619,5 +678,99 @@ mod tests {
             (f32::from(bounds.size.width), f32::from(bounds.size.height)),
             (240., 56.)
         );
+    }
+
+    /// A PDF card whose click opens a preview, with a Download action.
+    struct Actions {
+        log: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+    }
+
+    impl gpui_kit::Render for Actions {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+            let (opened, saved) = (self.log.clone(), self.log.clone());
+            let card = gpui_kit::div().debug_selector(|| "pdf".into()).child(
+                super::Attachment::new("pdf", "notes.pdf")
+                    .meta("PDF 2MB")
+                    .on_click(move |_, _, _| opened.borrow_mut().push("open"))
+                    .action(
+                        gpui_icons::LucideIcon::Download,
+                        "Download",
+                        move |_, _, _| saved.borrow_mut().push("download"),
+                    ),
+            );
+            gpui_kit::div().flex().items_start().child(card)
+        }
+    }
+
+    /// The card's own action is a button inside it, at its end: a click on
+    /// it runs the action alone, a click on the rest of the card opens it,
+    /// the keyboard reaches the button, and hovering it names it.
+    #[gpui_kit::test]
+    fn an_action_on_the_card_runs_alone(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{Modifiers, test::TestQueryExt as _};
+        cx.update(super::super::theme::init);
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let log = log.clone();
+            move |_, _| Actions { log }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let card = cx.debug_bounds("pdf").unwrap();
+        let button = cx.update(|window, _| window.find_by_label("Download").bounds());
+        // Inside the card, at its end, vertically centred.
+        assert!(card.contains(&button.origin) && card.contains(&button.bottom_right()));
+        assert!(
+            card.right() - button.right() < px(12.),
+            "{card:?} {button:?}"
+        );
+        assert!((card.center().y - button.center().y).abs() < px(1.));
+
+        cx.simulate_click(button.center(), Modifiers::none());
+        assert_eq!(
+            *log.borrow(),
+            ["download"],
+            "the action runs, the card doesn't open"
+        );
+        cx.simulate_click(
+            card.origin + gpui_kit::point(px(30.), px(20.)),
+            Modifiers::none(),
+        );
+        assert_eq!(
+            *log.borrow(),
+            ["download", "open"],
+            "the card's body opens it"
+        );
+
+        // Hovering the button names it.
+        cx.simulate_mouse_move(button.center(), None, Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(550));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.debug_bounds("tooltip-label").is_some(),
+            "its tooltip shows"
+        );
+
+        // Tab reaches it, and Enter runs it.
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let enter = gpui_kit::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui_kit::KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: enter });
+        assert_eq!(*log.borrow(), ["download", "open", "download"]);
     }
 }

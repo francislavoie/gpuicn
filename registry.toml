@@ -454,7 +454,7 @@ dependencies = ["virtual_list", "badge"]
 # Chat
 
 [components.attachment]
-description = "File and image cards with upload progress, retry, and remove."
+description = "File and image cards with upload progress, retry, remove, and an action of your own."
 category = "chat"
 since = "0.6.0"
 dependencies = ["button", "tooltip"]

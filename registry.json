@@ -177,7 +177,7 @@
       "name": "attachment",
       "type": "registry:item",
       "title": "Attachment",
-      "description": "File and image cards with upload progress, retry, and remove.",
+      "description": "File and image cards with upload progress, retry, remove, and an action of your own.",
       "files": [
         {
           "path": "registry/theme/locale.rs",
