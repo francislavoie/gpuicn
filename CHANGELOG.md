@@ -6,6 +6,8 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+## 0.15.5
+
 ### Changed
 
 - Faster hot paths, with no change to what is drawn: a tooltip that never showed no longer redraws its view on a hover exit, press or scroll; Message List's scrollbar content height is O(1); Markdown tables cache their column widths; Emoji Picker, Command and Select filter without allocating per item, and Emoji Picker finds a name in O(1).
