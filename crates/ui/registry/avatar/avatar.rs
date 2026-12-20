@@ -21,6 +21,8 @@ pub struct Avatar {
     id: ElementId,
     image: Option<ImageSource>,
     fallback: SharedString,
+    /// Colors the fallback from this name instead of the muted grey.
+    fallback_seed: Option<SharedString>,
     aria_label: Option<SharedString>,
     size: AvatarSize,
     status: Option<AvatarStatus>,
@@ -98,6 +100,7 @@ impl Avatar {
             id: id.into(),
             image: None,
             fallback: SharedString::default(),
+            fallback_seed: None,
             aria_label: None,
             size: AvatarSize::Default,
             status: None,
@@ -109,6 +112,17 @@ impl Avatar {
     /// Sets the text shown while the image is unavailable.
     pub fn fallback(mut self, text: impl Into<SharedString>) -> Self {
         self.fallback = text.into();
+        self
+    }
+    /// Shows `name`'s initials while the image is unavailable, on a soft
+    /// color picked from the name ([`UiTheme::identity_colors`]), so people
+    /// without a picture still tell apart at a glance: the first letters of
+    /// the first and last words ("Ada Lovelace" is "AL"), or the first two
+    /// letters of a single word ("ada" is "AD").
+    pub fn initials(mut self, name: impl Into<SharedString>) -> Self {
+        let name = name.into();
+        self.fallback = initials(&name).into();
+        self.fallback_seed = Some(name);
         self
     }
     /// Sets the avatar image source.
@@ -147,25 +161,53 @@ impl Avatar {
     }
 }
 
+/// Up to two letters for `name`: the first letters of its first and last
+/// words, or the first two of a single word, upper-cased. Leading marks such
+/// as `@` are skipped.
+#[doc(hidden)]
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split_whitespace()
+        .map(|word| word.trim_start_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let letters: String = match words.as_slice() {
+        [] => String::new(),
+        [word] => word.chars().take(2).collect(),
+        [first, .., last] => first.chars().take(1).chain(last.chars().take(1)).collect(),
+    };
+    letters.to_uppercase()
+}
+
 /// The presence dot's outer diameter (ring included) and ring width for an
 /// avatar of `size` pixels.
 ///
-/// The three `AvatarSize` presets get 11, 14 and 16px dots. An avatar drawn
-/// at another width, through `.w()` or `.size()`, gets a third of its width,
-/// clamped to 6 to 14px, so an 18px avatar does not lose its face to the dot.
+/// The three `AvatarSize` presets get 10, 11 and 14px dots: small enough to
+/// leave two-letter initials whole. An avatar drawn at another width,
+/// through `.w()` or `.size()`, gets a third of its width, clamped to 6 to
+/// 12px, so an 18px avatar does not lose its face to the dot.
 fn status_metrics(size: f32, preset: bool, theme: &UiTheme) -> (Pixels, Pixels) {
-    let ring_width = px(if size < 24. {
+    let ring_width = px(if size < 32. {
         1.
-    } else if size < 32. {
+    } else if size < 40. {
         1.5
     } else {
         2.
     });
     if preset {
-        // 8, 10 and 12px dots for the 24, 32 and 40px avatars.
-        return (theme.space(size / 16. + 0.5) + ring_width * 2., ring_width);
+        // 8, 8 and 10px dots inside the ring for the 24, 32 and 40px avatars.
+        let dot = if size < 40. { 2. } else { 2.5 };
+        return (theme.space(dot) + ring_width * 2., ring_width);
     }
-    (px((size / 3.).clamp(6., 14.)), ring_width)
+    (px((size / 3.).clamp(6., 12.)), ring_width)
+}
+
+/// How far a presence dot `outer` across sits past the avatar's bottom and
+/// end edges. A dot of 11px or more moves out by 2px, so it covers less of
+/// the face and leaves two-letter initials whole.
+#[doc(hidden)]
+pub fn status_offset(outer: Pixels) -> Pixels {
+    if outer >= px(11.) { px(-2.) } else { px(-1.) }
 }
 
 /// The presence dot and its surface ring, `outer` across with the ring.
@@ -191,8 +233,8 @@ fn status_dot(
     div()
         .debug_selector(|| "avatar-status".into())
         .absolute()
-        .inset_end(theme.direction, px(-1.))
-        .bottom(px(-1.))
+        .inset_end(theme.direction, status_offset(outer))
+        .bottom(status_offset(outer))
         .size(outer)
         .p(ring_width)
         .rounded_full()
@@ -238,6 +280,10 @@ impl RenderOnce for Avatar {
             (label, _) => label,
         };
         let frame_theme = theme.clone();
+        let (fallback_fill, fallback_text) = match &self.fallback_seed {
+            Some(seed) => theme.identity_colors(seed),
+            None => (theme.colors.muted, theme.colors.muted_foreground),
+        };
         let fallback = move || {
             div()
                 .size_full()
@@ -245,8 +291,9 @@ impl RenderOnce for Avatar {
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .bg(theme.colors.muted)
-                .text_color(theme.colors.muted_foreground)
+                .bg(fallback_fill)
+                .text_color(fallback_text)
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .text_size(theme.text(if self.size == AvatarSize::Sm {
                     12.
                 } else {
@@ -352,16 +399,18 @@ mod tests {
     #[gpui_kit::test]
     fn the_dot_scales_with_the_avatar_and_sits_on_its_corner(cx: &mut TestAppContext) {
         for (size, avatar, dot) in [
-            (AvatarSize::Sm, 24., 8. + 3.),
-            (AvatarSize::Default, 32., 10. + 4.),
-            (AvatarSize::Lg, 40., 12. + 4.),
+            (AvatarSize::Sm, 24., 8. + 2.),
+            (AvatarSize::Default, 32., 8. + 3.),
+            (AvatarSize::Lg, 40., 10. + 4.),
         ] {
             let mut cx = draw(Some(AvatarStatus::Offline), size, cx);
             let bounds = cx.debug_bounds("avatar-status").expect("the dot is drawn");
             assert_eq!(bounds.size.width, px(dot), "{size:?}");
-            // Bottom-right corner of the avatar at (8, 8), overhanging by 1px.
-            assert_eq!(bounds.right(), px(8. + avatar + 1.), "{size:?}");
-            assert_eq!(bounds.bottom(), px(8. + avatar + 1.), "{size:?}");
+            // Bottom-right corner of the avatar at (8, 8), overhanging by
+            // 1px, or 2px for a dot of 11px or more.
+            let over = if dot >= 11. { 2. } else { 1. };
+            assert_eq!(bounds.right(), px(8. + avatar + over), "{size:?}");
+            assert_eq!(bounds.bottom(), px(8. + avatar + over), "{size:?}");
         }
     }
 
@@ -394,6 +443,42 @@ mod tests {
             let bounds = cx.debug_bounds("avatar-status").expect("the dot is drawn");
             assert_eq!(bounds.size.width, px(expected));
             assert_eq!(bounds.right(), px(8. + 18. + 1.));
+        }
+    }
+
+    #[test]
+    fn initials_take_the_first_and_last_words() {
+        assert_eq!(initials("Ada Lovelace"), "AL");
+        assert_eq!(initials("Grace Brewster Hopper"), "GH");
+        assert_eq!(initials("ada"), "AD");
+        assert_eq!(initials("@bot"), "BO");
+        assert_eq!(initials("3"), "3");
+        assert_eq!(initials("  "), "");
+    }
+
+    #[test]
+    fn identity_colors_are_stable_and_readable() {
+        for theme in [UiTheme::neutral_light(), UiTheme::neutral_dark()] {
+            for name in ["Ada Lovelace", "Grace Hopper", "Alan Turing", "x", ""] {
+                let (fill, text) = theme.identity_colors(name);
+                assert_eq!((fill, text), theme.identity_colors(name));
+                let luminance = |c: Rgba| {
+                    let lin = |v: f32| {
+                        if v <= 0.040_45 {
+                            v / 12.92
+                        } else {
+                            ((v + 0.055) / 1.055).powf(2.4)
+                        }
+                    };
+                    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+                };
+                let (hi, lo) = (
+                    luminance(fill).max(luminance(text)),
+                    luminance(fill).min(luminance(text)),
+                );
+                let ratio = (hi + 0.05) / (lo + 0.05);
+                assert!(ratio >= 4.5, "{name} in {:?}: {ratio}", theme.mode);
+            }
         }
     }
 

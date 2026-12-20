@@ -490,7 +490,7 @@ impl RenderOnce for TimeField {
                 UiText::Pm
             },
         );
-        focus::shown(control::frame(div(), &theme, false), &theme, focused)
+        focus::field_shown(control::frame(div(), &theme, false), &theme, focused, false)
             .id(id.clone())
             .test_support()
             .key_context("TimeField")

@@ -234,7 +234,7 @@ impl RenderOnce for InputGroup {
             .flex()
             .flex_col()
             .text_color(colors.foreground);
-        let root = focus::shown_for(
+        let root = focus::field_shown(
             control::frame(root, &theme, invalid),
             &theme,
             focused,

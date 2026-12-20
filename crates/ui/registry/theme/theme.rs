@@ -10,6 +10,8 @@ use gpui_kit::{
     WindowAppearance, black, px,
 };
 
+#[path = "highlight.rs"]
+pub mod highlight;
 #[path = "locale.rs"]
 pub mod locale;
 #[path = "primitives.rs"]
@@ -646,6 +648,9 @@ pub struct ControlColors {
     pub ring: Rgba,
     /// Focus ring of an invalid control.
     pub invalid_ring: Rgba,
+    /// Hairline drawn over the edge of a picture, so a bright one keeps its
+    /// edge on a dark page. Clear in light mode, where the page is bright.
+    pub image_border: Rgba,
     /// Hairline around popovers and dialogs (`ring-foreground/10`).
     pub surface_border: Rgba,
 }
@@ -1073,6 +1078,34 @@ impl UiTheme {
         }
     }
 
+    /// A soft fill and its text color for something that has no picture,
+    /// such as a person's initials: the hue comes from `seed`, so the same
+    /// name always gets the same color, and the lightness from the mode, so
+    /// the text reads on the fill (above 4.5:1) in light and dark alike.
+    pub fn identity_colors(&self, seed: &str) -> (Rgba, Rgba) {
+        // FNV-1a: stable across runs and platforms, unlike `DefaultHasher`.
+        let hash = seed.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        // Twelve hues 30 degrees apart keep neighbors apart.
+        let hue = f64::from(hash % 12) * 30. + 15.;
+        let (fill, text) = if self.mode == ThemeMode::Dark {
+            ((0.40, 0.07), (0.92, 0.05))
+        } else {
+            ((0.91, 0.05), (0.38, 0.09))
+        };
+        let rgba = |(lightness, chroma): (f64, f64)| {
+            let [r, g, b] = oklch(lightness, chroma, hue);
+            Rgba {
+                r: r as f32,
+                g: g as f32,
+                b: b as f32,
+                a: 1.,
+            }
+        };
+        (rgba(fill), rgba(text))
+    }
+
     /// The shared form-control colors for the active mode. See [`ControlColors`].
     pub fn control(&self) -> ControlColors {
         let colors = self.colors;
@@ -1115,11 +1148,14 @@ impl UiTheme {
             } else {
                 colors.background
             },
-            destructive_background: colors.destructive.opacity(if dark { 0.20 } else { 0.10 }),
-            destructive_hover: colors.destructive.opacity(if dark { 0.30 } else { 0.20 }),
-            destructive_border: colors.destructive.opacity(0.20),
+            // Light mode at 10% read as a washed-out pink that did not look
+            // like a button; 14% plus the hairline gives it an edge.
+            destructive_background: colors.destructive.opacity(if dark { 0.20 } else { 0.14 }),
+            destructive_hover: colors.destructive.opacity(if dark { 0.30 } else { 0.22 }),
+            destructive_border: colors.destructive.opacity(if dark { 0.20 } else { 0.30 }),
             ring: colors.ring.opacity(0.50),
             invalid_ring: colors.destructive.opacity(0.20),
+            image_border: colors.foreground.opacity(if dark { 0.12 } else { 0.0 }),
             surface_border: colors.foreground.opacity(0.10),
         }
     }
@@ -1306,8 +1342,18 @@ fn sync_component_theme(cx: &mut App, theme: UiTheme) {
     component.drop_target = colors.ring.opacity(0.15).into();
     component.highlight_theme = theme.code_theme.highlight_theme(theme.mode);
     component.tokens = ThemeTokens::from(&component.colors);
+    let highlight_theme = component.highlight_theme.clone();
 
     Theme::sync_base(cx);
+    highlight::install(
+        highlight_theme,
+        highlight::DiffColors {
+            added: colors.success,
+            removed: colors.destructive,
+            hunk: colors.link(),
+        },
+        cx,
+    );
 }
 
 /// Why [`UiTheme::from_shadcn_css`] could not read a theme.

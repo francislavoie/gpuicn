@@ -83,7 +83,7 @@ impl RenderOnce for NumberField {
             .w_full()
             .h(t.space(8.))
             .map(|root| {
-                focus::shown_for(
+                focus::field_shown(
                     control::frame(root, &t, self.invalid),
                     &t,
                     focused,

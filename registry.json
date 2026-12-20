@@ -10,6 +10,11 @@
       "description": "The app-owned shadcn Neutral theme and shared native motion tokens for GPUI.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -36,6 +41,11 @@
       "title": "Accordion",
       "description": "A vertically stacked set of interactive headings that reveal content.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -69,6 +79,11 @@
       "description": "An inline callout with an icon, title and description for form errors, warnings and notes.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -100,6 +115,11 @@
       "title": "Alert Dialog",
       "description": "A modal dialog that expects a response from the user.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -148,6 +168,11 @@
       "description": "One-call application start: icon assets, bundled Geist fonts, the theme pair and the first window.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -179,6 +204,11 @@
       "title": "Attachment",
       "description": "File and image cards with upload progress, retry, remove, and an action of your own.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -221,6 +251,11 @@
       "title": "Autocomplete",
       "description": "A text input that suggests matching values.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -289,6 +324,11 @@
       "description": "An image element with a fallback for representing a user.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -320,6 +360,11 @@
       "title": "Avatar Group",
       "description": "Overlapping avatars with a +N overflow chip and one accessible list of names.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -363,6 +408,11 @@
       "description": "Labels and unread or mention counts in a compact pill.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -394,6 +444,11 @@
       "title": "Button",
       "description": "Displays a button or a component that looks like a button.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -427,6 +482,11 @@
       "description": "A keyboard-driven month grid for picking a date, with limits and a configurable first weekday.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -459,6 +519,11 @@
       "description": "Cycles through content with buttons, pagination, keyboard controls, and pointer gestures.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -490,6 +555,11 @@
       "title": "Checkbox",
       "description": "A control that toggles between checked and unchecked.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -548,6 +618,11 @@
       "description": "Groups related checkboxes under shared state.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -580,6 +655,11 @@
       "description": "An interactive panel that expands and collapses.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -611,6 +691,11 @@
       "title": "Color Picker",
       "description": "Picks a color with hue, chroma and lightness sliders in OKLCH, plus optional swatches.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -648,6 +733,11 @@
       "title": "Combobox",
       "description": "An input paired with a searchable list of choices.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -716,6 +806,11 @@
       "description": "A searchable command palette and quick switcher.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -778,6 +873,11 @@
       "description": "A Git history list with a lane graph column and ref labels, drawn from a caller-computed layout.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -829,6 +929,11 @@
       "title": "Composer",
       "description": "A chat message box with autocomplete for mentions, channels and emoji.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -887,6 +992,11 @@
       "description": "A menu opened by a secondary pointer action.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -933,6 +1043,11 @@
       "title": "Date Picker",
       "description": "A trigger that opens a Calendar popover and shows the chosen date.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -995,6 +1110,11 @@
       "title": "Date Time Picker",
       "description": "A date and time picker: a Calendar popover with an hour and minute field, 12- or 24-hour.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -1063,6 +1183,11 @@
       "description": "A window overlaid on the primary content.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1105,6 +1230,11 @@
       "description": "A fast patch viewer, unified or side by side, with syntax highlighting and actions on selected lines.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1146,6 +1276,11 @@
       "title": "Drawer",
       "description": "A panel that slides from an edge of the window.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -1193,6 +1328,11 @@
       "title": "Embed",
       "description": "Link previews, message attachments and quoted posts under a chat message.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -1246,6 +1386,11 @@
       "description": "A searchable emoji grid with categories, recents and custom emoji.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1298,6 +1443,11 @@
       "description": "Explains an empty state and offers a clear next action.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1329,6 +1479,11 @@
       "title": "Field",
       "description": "Composes a control with its label, description, and errors.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -1382,6 +1537,11 @@
       "description": "Groups related form controls with a legend.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1414,6 +1574,11 @@
       "description": "Coordinates validation and submission for fields.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1445,6 +1610,11 @@
       "title": "Gif Picker",
       "description": "A GIF search with a masonry grid that loads more as it scrolls.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -1503,6 +1673,11 @@
       "description": "A styled text input backed by native GPUI editing.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1549,6 +1724,11 @@
       "title": "Input Group",
       "description": "Combines an input or textarea with inline addons and actions.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -1607,6 +1787,11 @@
       "description": "Rows with media, a title, a description and actions, grouped into cards.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1639,6 +1824,11 @@
       "description": "Shows a keyboard key or shortcut with platform modifier names.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1670,6 +1860,11 @@
       "title": "Lightbox",
       "description": "A full-window image viewer with zoom, pan and previous and next.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -1728,6 +1923,11 @@
       "description": "Renders Markdown with themed code blocks and inline entity chips.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1785,6 +1985,11 @@
       "description": "Displays a menu of actions from a trigger.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1826,6 +2031,11 @@
       "title": "Menubar",
       "description": "A persistent horizontal set of menus.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -1874,6 +2084,11 @@
       "description": "A chat message row with grouping, reactions, and hover actions.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1916,6 +2131,11 @@
       "description": "A chat transcript that only renders visible rows and follows new messages.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1953,6 +2173,11 @@
       "description": "Shows a scalar value within a known range.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -1984,6 +2209,11 @@
       "title": "Navigation Menu",
       "description": "A collection of links for navigating a site or app.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2036,6 +2266,11 @@
       "title": "Number Field",
       "description": "A numeric input with step controls.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2094,6 +2329,11 @@
       "description": "A segmented input for one-time passcodes.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2125,6 +2365,11 @@
       "title": "Popover",
       "description": "Displays rich content in a portal from a trigger.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2163,6 +2408,11 @@
       "description": "Previews content behind a link or trigger.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2195,6 +2445,11 @@
       "description": "Displays completion progress for a task.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2226,6 +2481,11 @@
       "title": "Radio Group",
       "description": "A set of checkable options where one value is selected.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2284,6 +2544,11 @@
       "description": "Controlled panes with pointer and keyboard resizing.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2316,6 +2581,11 @@
       "description": "Adds styled scrolling to overflowing content.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2347,6 +2617,11 @@
       "title": "Select",
       "description": "Displays a list of options for the user to pick from.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2410,6 +2685,11 @@
       "description": "Visually separates content.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2441,6 +2721,11 @@
       "title": "Sidebar",
       "description": "Application navigation with responsive layouts, icon rails, nested menus, and mobile sheets.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2514,6 +2799,11 @@
       "description": "A placeholder that stands in for content while it loads.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2545,6 +2835,11 @@
       "title": "Slider",
       "description": "Selects a value or range along a track.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2578,6 +2873,11 @@
       "description": "Rows people drag, or move with the keyboard, to reorder them and move them between groups.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2609,6 +2909,11 @@
       "title": "Spinner",
       "description": "An animated indicator that shows work in progress.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2642,6 +2947,11 @@
       "description": "Toggles a setting on or off.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2674,6 +2984,11 @@
       "description": "Shows one panel from a set of layered sections.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2705,6 +3020,11 @@
       "title": "Tag",
       "description": "A compact chip for a status, role, or removable filter.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2742,6 +3062,11 @@
       "title": "Textarea",
       "description": "A styled multi-line editor backed by native GPUI editing.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2795,6 +3120,11 @@
       "description": "A draggable custom window title bar with window controls.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2826,6 +3156,11 @@
       "title": "Toast",
       "description": "A brief notification shown above the application.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2864,6 +3199,11 @@
       "description": "A two-state button that can be on or off.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2896,6 +3236,11 @@
       "description": "Groups two-state buttons with shared selection.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -2927,6 +3272,11 @@
       "title": "Toolbar",
       "description": "Groups controls for a related set of actions.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -2980,6 +3330,11 @@
       "description": "Shows short information on hover or keyboard focus.",
       "files": [
         {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
+        {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
           "target": "~/src/ui/locale.rs"
@@ -3011,6 +3366,11 @@
       "title": "Tree",
       "description": "A fast expandable hierarchy with disclosure, multi-select, typeahead and lazily loaded children.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",
@@ -3058,6 +3418,11 @@
       "title": "Virtual List",
       "description": "Large lists with stable selection, keyboard navigation, and fast fixed-height rows.",
       "files": [
+        {
+          "path": "registry/theme/highlight.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/highlight.rs"
+        },
         {
           "path": "registry/theme/locale.rs",
           "type": "registry:file",

@@ -334,6 +334,7 @@ fn style_button_with<
             }),
         ButtonVariant::Destructive => base
             .bg(control.destructive_background)
+            .border_color(control.destructive_border)
             .text_color(colors.destructive)
             .when(!disabled, |base| {
                 base.hover(move |style| style.bg(control.destructive_hover))

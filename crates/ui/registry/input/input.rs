@@ -943,7 +943,7 @@ impl InputCore {
             .px(theme.space(2.5))
             .text_color(theme.colors.foreground);
         let root = if self.bordered {
-            focus::shown_for(
+            focus::field_shown(
                 control::frame(root, theme, self.invalid),
                 theme,
                 focused,

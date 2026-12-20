@@ -6,6 +6,19 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+### Added
+
+- Theme: a small built-in code highlighter for Markdown code blocks in builds without GPUI Kit's `syntect` or `tree-sitter`, such as the web, where those grammars cost megabytes. It colors keywords, strings, comments, numbers, calls, type names and keys in the common languages of chat (Rust, JavaScript and TypeScript, Go, the C family, Java, Kotlin, Swift, Python, Ruby, shell, SQL, JSON, YAML, TOML, CSS, HTML and XML), and tints a diff's added and removed lines. The theme installs it whenever it changes, unless a highlighter is already installed. `theme::highlight::highlight` runs it directly.
+- Avatar: `Avatar::initials(name)` shows up to two letters of the name ("Ada Lovelace" is "AL") on a soft color picked from the name, instead of a grey fallback. `UiTheme::identity_colors(seed)` gives the same fill and text pair to other components.
+- Markdown: `EntityLinks::highlight_colors(fill, text)` fills highlighted chips with colors of the application's own, for highlights that are not mentions, such as search hits.
+
+### Changed
+
+- Input, Textarea, Number Field, Input Group and the time field: focus is one crisp 2px line in the ring color instead of a 1px border inside a 3px translucent halo, which read as a heavy double outline on every click.
+- Button: the light-mode `Destructive` fill is 14% instead of 10%, with a hairline border, so it no longer reads as a washed-out pink.
+- Avatar: presence dots are smaller (10, 11 and 14px for the Sm, Default and Lg sizes, and at most 12px for other widths) and the larger ones sit 2px past the corner, so they no longer cut into two-letter initials.
+- Theme: pictures drawn with `clipped_image` (attachments, embeds, avatars) get a faint hairline edge in dark mode, so a bright picture keeps its edge on a dark page. `ControlColors::image_border` sets it.
+
 ## 0.15.6
 
 ### Added

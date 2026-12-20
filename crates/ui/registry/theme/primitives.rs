@@ -14,6 +14,8 @@ use gpui_kit::{
     StatefulInteractiveElement, StyleRefinement, Styled, StyledImage as _, Window, div, img, px,
 };
 
+use gpui_kit::prelude::FluentBuilder as _;
+
 use super::{UiTextStyle, UiTheme};
 
 /// Text sizes from the type scale, each with its line height and the body font.
@@ -153,6 +155,33 @@ pub mod focus {
             invalid_ring(style, theme)
         } else {
             ring(style, theme)
+        }
+    }
+    /// The ring for a text field: one crisp 2px line in the ring color, the
+    /// 1px border plus a 1px solid shadow, with no translucent halo. A field
+    /// shows its ring on every click, not only from the keyboard, so the
+    /// wider halo of [`ring`] reads as a heavy double outline there. The
+    /// ring color is solved to 3:1 against the page, so the line is too.
+    pub fn field_ring(style: StyleRefinement, theme: &UiTheme, invalid: bool) -> StyleRefinement {
+        let color = if invalid {
+            theme.colors.destructive
+        } else {
+            theme.colors.ring
+        };
+        style.border_color(color).shadow(vec![
+            BoxShadow::new(px(0.), px(0.), color.into()).spread_radius(px(1.)),
+        ])
+    }
+    /// Draws [`field_ring`] on `element` while `focused`, for text fields:
+    /// inputs, textareas, number, time and grouped fields.
+    pub fn field_shown<T: Styled>(element: T, theme: &UiTheme, focused: bool, invalid: bool) -> T {
+        if focused {
+            super::super::apply_style(
+                element,
+                &field_ring(StyleRefinement::default(), theme, invalid),
+            )
+        } else {
+            element
         }
     }
     /// Draws the ring on `element` while `focused`, for controls whose focus is
@@ -504,6 +533,7 @@ pub fn clipped_image_with(
     theme: &UiTheme,
     configure: impl FnOnce(Img) -> Img,
 ) -> Div {
+    let edge = theme.control().image_border;
     div()
         .relative()
         .flex_shrink_0()
@@ -518,6 +548,17 @@ pub fn clipped_image_with(
                 .rounded(radius)
                 .object_fit(fit),
         ))
+        // Over the picture, so a bright one keeps its edge on a dark page.
+        .when(edge.a > 0., |frame| {
+            frame.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(edge),
+            )
+        })
 }
 
 /// A circular image, as in avatars.

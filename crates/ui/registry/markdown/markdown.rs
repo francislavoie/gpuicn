@@ -282,6 +282,7 @@ pub struct EntityLinks {
     scheme: SharedString,
     on_click: Option<EntityClick>,
     highlight: Option<EntityHighlight>,
+    fill: Option<(gpui_kit::Rgba, gpui_kit::Rgba)>,
 }
 
 /// The target and label of one entity chip.
@@ -298,6 +299,7 @@ impl EntityLinks {
             scheme: scheme.into(),
             on_click: None,
             highlight: None,
+            fill: None,
         }
     }
 
@@ -313,6 +315,18 @@ impl EntityLinks {
     /// Fills chips whose target matches, for example mentions of the reader.
     pub fn highlight(mut self, matches: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
         self.highlight = Some(Arc::new(matches));
+        self
+    }
+
+    /// Fills highlighted chips with `fill` and draws their text in `text`,
+    /// instead of the mention colors, for highlights that are not mentions,
+    /// such as search hits.
+    pub fn highlight_colors(
+        mut self,
+        fill: impl Into<gpui_kit::Rgba>,
+        text: impl Into<gpui_kit::Rgba>,
+    ) -> Self {
+        self.fill = Some((fill.into(), text.into()));
         self
     }
 }
@@ -360,6 +374,10 @@ impl MarkdownPlugin for EntityLinks {
             .highlight
             .as_ref()
             .is_some_and(|matches| matches(&entity.target));
+        let (fill, strong_text) = self.fill.unwrap_or((
+            colors.mention_highlight(),
+            colors.mention_highlight_foreground(),
+        ));
         let on_click = self.on_click.clone();
         let target = entity.target.clone();
         div()
@@ -369,15 +387,9 @@ impl MarkdownPlugin for EntityLinks {
             // Like Mattermost: other entities read as links, and only the
             // ones that match (the reader's own mentions) get a filled chip.
             .when(strong, |chip| {
-                chip.px(px(2.))
-                    .rounded(theme.radius.sm)
-                    .bg(colors.mention_highlight())
+                chip.px(px(2.)).rounded(theme.radius.sm).bg(fill)
             })
-            .text_color(if strong {
-                colors.mention_highlight_foreground()
-            } else {
-                colors.link()
-            })
+            .text_color(if strong { strong_text } else { colors.link() })
             .when_some(on_click, move |chip, handler| {
                 chip.cursor_pointer()
                     .hover(|style| style.underline())
