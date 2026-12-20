@@ -6,6 +6,12 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+## 0.15.8
+
+### Changed
+
+- Composer: the suggestion list is at most about six entries tall instead of nine, so the message being answered stays in sight above it, and Up and Down scroll it to keep the highlighted entry in view (they walked past its edge before). A rule sets each later section apart, so `@here` and `@channel` under their own heading never read as one more person.
+
 ## 0.15.7
 
 ### Added
@@ -21,7 +27,6 @@ Notable changes to gpuicn. Detailed notes for each release are in
 - Input, Textarea, Number Field, Input Group and the time field: focus is one crisp 2px line in the ring color instead of a 1px border inside a 3px translucent halo, which read as a heavy double outline on every click.
 - Button: the light-mode `Destructive` fill is 14% instead of 10%, with a hairline border, so it no longer reads as a washed-out pink.
 - Avatar: presence dots are smaller (10, 11 and 14px for the Sm, Default and Lg sizes, and at most 12px for other widths) and the larger ones sit 2px past the corner, so they no longer cut into two-letter initials.
-- Composer: the suggestion list is at most about six entries tall instead of nine, so the message being answered stays in sight above it, and Up and Down scroll it to keep the highlighted entry in view (they walked past its edge before). A rule sets each later section apart, so `@here` and `@channel` under their own heading never read as one more person.
 - Theme: pictures drawn with `clipped_image` (attachments, embeds, avatars) get a faint hairline edge in dark mode, so a bright picture keeps its edge on a dark page. `ControlColors::image_border` sets it.
 - Markdown: a `---` rule is a hairline with about a line of room around it, as in a chat message, instead of two blank lines' worth.
 
