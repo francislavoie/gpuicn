@@ -15,8 +15,9 @@ use gpui_kit::{
     Anchor, AnchoredPositionMode, AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context,
     ElementId, Entity, EntityInputHandler as _, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, Keystroke, ParentElement, Pixels, Point, Render,
-    RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
-    Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+    RenderOnce, Rgba, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Subscription, Window, anchored, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::input::{InputEvent, Misspellings, SpellingMenu, Textarea, TextareaState};
@@ -233,6 +234,8 @@ pub struct ComposerState {
     dismissed: Option<usize>,
     suggestions: Vec<ComposerSuggestion>,
     highlighted: usize,
+    /// The suggestion list's scroll, so the highlighted entry stays in it.
+    suggestion_scroll: ScrollHandle,
     submit_on_enter: bool,
     on_key: Option<KeyHandler>,
     on_paste: Option<PasteHandler>,
@@ -302,6 +305,7 @@ impl ComposerState {
             dismissed: None,
             suggestions: Vec::new(),
             highlighted: 0,
+            suggestion_scroll: ScrollHandle::new(),
             submit_on_enter: true,
             on_key: None,
             on_paste: None,
@@ -532,7 +536,16 @@ impl ComposerState {
     ) {
         self.suggestions = suggestions.into_iter().collect();
         self.highlighted = 0;
+        self.reveal_highlighted();
         cx.notify();
+    }
+
+    /// Scrolls the suggestion list so the highlighted entry shows: the list
+    /// is shorter than a long one, and arrows walk past its edge.
+    fn reveal_highlighted(&self) {
+        if let Some(child) = list_child(&self.suggestions, self.highlighted) {
+            self.suggestion_scroll.scroll_to_item(child);
+        }
     }
 
     /// Opens the suggestion popup for a byte range the application chose,
@@ -562,6 +575,7 @@ impl ComposerState {
             .filter(|_| same_range)
             .and_then(|value| self.suggestions.iter().position(|item| item.value == value))
             .unwrap_or(0);
+        self.reveal_highlighted();
         cx.notify();
     }
 
@@ -717,6 +731,7 @@ impl ComposerState {
                 }
                 _ => return false,
             }
+            self.reveal_highlighted();
             cx.notify();
             return true;
         }
@@ -787,7 +802,15 @@ impl Render for ComposerState {
                                     .items_center()
                                     .h(theme.space(7.))
                                     .px(theme.space(2.))
-                                    .when(index > 0, |heading| heading.mt(theme.space(1.)))
+                                    // A rule sets each later run apart, so
+                                    // broadcasts such as @here never read as
+                                    // one more person.
+                                    .when(index > 0, |heading| {
+                                        heading
+                                            .mt(theme.space(1.))
+                                            .border_t_1()
+                                            .border_color(colors.border)
+                                    })
                                     .text_size(theme.text(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(colors.muted_foreground)
@@ -892,7 +915,11 @@ impl Render for ComposerState {
                                     .aria_label(list_label)
                                     .occlude()
                                     .w(theme.space(72.))
-                                    .max_h(theme.space(72.))
+                                    // About six entries: the list rises over
+                                    // the transcript, and the message being
+                                    // answered should stay in sight above it.
+                                    .max_h(theme.space(SUGGESTIONS_HEIGHT))
+                                    .track_scroll(&self.suggestion_scroll)
                                     .overflow_y_scroll()
                                     .map(|list| surface::menu(list, &theme))
                                     .children(rows),
@@ -910,6 +937,28 @@ impl Render for ComposerState {
             .children(popup.map(|popup| div().absolute().top_0().left_0().child(popup)))
     }
 }
+
+/// The child of the suggestion list to scroll into view for entry
+/// `index`: the list holds the entries and a heading above each run of
+/// one section, and a run's first entry brings its heading with it.
+fn list_child(suggestions: &[ComposerSuggestion], index: usize) -> Option<usize> {
+    suggestions.get(index)?;
+    let mut headings = 0;
+    let mut previous: Option<&SharedString> = None;
+    let mut starts_run = false;
+    for suggestion in &suggestions[..=index] {
+        starts_run = suggestion.section.is_some() && suggestion.section.as_ref() != previous;
+        if starts_run {
+            headings += 1;
+        }
+        previous = suggestion.section.as_ref();
+    }
+    Some(index + headings - usize::from(starts_run))
+}
+
+/// The suggestion list's tallest, in spacing units: six 32px entries and
+/// a heading.
+const SUGGESTIONS_HEIGHT: f32 = 56.;
 
 /// The editor's text origin inside the textarea: its padding.
 fn text_inset(theme: &UiTheme) -> Point<Pixels> {
@@ -1015,8 +1064,33 @@ impl RenderOnce for Composer {
 
 #[cfg(test)]
 mod tests {
-    use super::{active_trigger, active_trigger_with, rows_within};
+    use super::{ComposerSuggestion, active_trigger, active_trigger_with, list_child, rows_within};
     use gpui_kit::px;
+
+    #[test]
+    fn the_list_scrolls_to_the_highlighted_entry_with_its_heading() {
+        let entry = |value: &str, section: Option<&str>| {
+            let entry = ComposerSuggestion::new(value.to_string(), value.to_string());
+            match section {
+                Some(section) => entry.section(section.to_string()),
+                None => entry,
+            }
+        };
+        // Heading, ada, bea, heading, @here, @all.
+        let list = [
+            entry("@ada", Some("People")),
+            entry("@bea", Some("People")),
+            entry("@here", Some("Special")),
+            entry("@all", Some("Special")),
+        ];
+        assert_eq!(list_child(&list, 0), Some(0), "the first heading shows too");
+        assert_eq!(list_child(&list, 1), Some(2));
+        assert_eq!(list_child(&list, 2), Some(3), "its run's heading first");
+        assert_eq!(list_child(&list, 3), Some(5));
+        assert_eq!(list_child(&list, 4), None);
+        let plain = [entry(":a:", None), entry(":b:", None)];
+        assert_eq!(list_child(&plain, 1), Some(1), "no headings, no offset");
+    }
 
     #[test]
     fn a_pixel_cap_becomes_whole_lines() {
