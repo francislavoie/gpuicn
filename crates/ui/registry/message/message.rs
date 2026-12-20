@@ -172,6 +172,7 @@ pub struct Message {
     reaction_tooltip: Option<ReactionTooltip>,
     on_add_reaction: Option<Handler>,
     actions: Option<Actions>,
+    actions_inset: bool,
     description: Option<SharedString>,
     continuation: bool,
     density: MessageDensity,
@@ -206,6 +207,7 @@ impl Message {
             reaction_tooltip: None,
             on_add_reaction: None,
             actions: None,
+            actions_inset: false,
             description: None,
             continuation: false,
             density: MessageDensity::Standard,
@@ -408,6 +410,13 @@ impl Message {
         actions: impl FnOnce(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         self.actions = Some(Actions::Lazy(Box::new(actions)));
+        self
+    }
+    /// Keeps the action bar inside the row's top edge instead of over the
+    /// row above, for a row under something the bar must not cover, such
+    /// as a divider's label or the edge of a code block.
+    pub fn actions_inset(mut self, inset: bool) -> Self {
+        self.actions_inset = inset;
         self
     }
 }
@@ -829,7 +838,11 @@ impl RenderOnce for Message {
                     div()
                         .id((self.id.clone(), "actions"))
                         .absolute()
-                        .top(-theme.space(3.))
+                        .top(if self.actions_inset {
+                            theme.space(1.)
+                        } else {
+                            -theme.space(3.)
+                        })
                         .inset_end(dir, theme.space(4.))
                         // A click between the bar's buttons is not a click
                         // on the row.
@@ -1351,22 +1364,25 @@ pub fn day_divider(
         .px(theme.space(4.))
         .py(theme.space(2.))
         .child(rule())
-        .child(
-            div()
-                .px(theme.space(3.))
-                .h(theme.space(6.))
-                .flex()
-                .items_center()
-                .rounded_full()
-                .border_1()
-                .border_color(theme.colors.border)
-                .bg(theme.colors.background)
-                .text_size(theme.text(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.colors.foreground)
-                .child(label.into()),
-        )
+        .child(day_pill(label.into(), theme))
         .child(rule())
+}
+
+/// The rounded date label of a [`day_divider`].
+fn day_pill(label: SharedString, theme: &UiTheme) -> gpui_kit::Div {
+    div()
+        .px(theme.space(3.))
+        .h(theme.space(6.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.background)
+        .text_size(theme.text(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.colors.foreground)
+        .child(label)
 }
 
 /// The destructive rule that marks where unread messages start.
@@ -1389,13 +1405,44 @@ pub fn new_messages_divider(
             surface::divider(div().flex_1(), theme, Axis::Horizontal)
                 .bg(theme.colors.new_messages()),
         )
-        .child(
-            div()
-                .text_size(theme.text(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.colors.new_messages())
-                .child(label.into()),
-        )
+        .child(new_messages_label(label.into(), theme))
+}
+
+/// One line for a day whose first message is also the first unread: the
+/// new-messages rule with the date in its middle, instead of a
+/// [`day_divider`] right above a [`new_messages_divider`].
+pub fn new_messages_day_divider(
+    id: impl Into<ElementId>,
+    day: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = UiTheme::read(cx);
+    let rule = || {
+        surface::divider(div().flex_1(), theme, Axis::Horizontal).bg(theme.colors.new_messages())
+    };
+    div()
+        .id(id)
+        .role(Role::Splitter)
+        .w_full()
+        .flex_row_in(theme.direction)
+        .items_center()
+        .gap(theme.space(2.))
+        .px(theme.space(4.))
+        .py(theme.space(2.))
+        .child(rule())
+        .child(day_pill(day.into(), theme))
+        .child(rule())
+        .child(new_messages_label(label.into(), theme))
+}
+
+/// The words at the end of the new-messages rule, in its color.
+fn new_messages_label(label: SharedString, theme: &UiTheme) -> gpui_kit::Div {
+    div()
+        .text_size(theme.text(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.colors.new_messages())
+        .child(label)
 }
 
 #[cfg(test)]
@@ -1775,6 +1822,41 @@ mod tests {
             cx.debug_bounds("bar-b").is_some(),
             "the bar stays under the pointer"
         );
+    }
+
+    struct InsetProbe;
+
+    impl Render for InsetProbe {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(600.)).pt(px(40.)).flex().flex_col().children(
+                [("a", false), ("b", true)].map(|(id, inset)| {
+                    let row = Message::new(id)
+                        .author("Arya")
+                        .child("Hello")
+                        .highlight(MessageHighlight::Selected)
+                        .actions_inset(inset)
+                        .actions(
+                            div()
+                                .size(px(20.))
+                                .debug_selector(move || format!("bar-{id}")),
+                        );
+                    div().debug_selector(move || format!("row-{id}")).child(row)
+                }),
+            )
+        }
+    }
+
+    /// The bar floats over the row above unless the row keeps it inset,
+    /// as under a divider whose label it would cover.
+    #[gpui_kit::test]
+    fn an_inset_action_bar_stays_inside_its_row(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let window = cx.add_window(|_, _| InsetProbe);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut top = |name: &'static str| cx.debug_bounds(name).expect(name).top();
+        assert!(top("bar-a") < top("row-a"));
+        assert!(top("bar-b") > top("row-b"));
     }
 
     struct PressOnBarProbe(Rc<std::cell::Cell<usize>>, Rc<std::cell::Cell<usize>>);

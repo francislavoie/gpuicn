@@ -38,7 +38,9 @@ layout. Implementation: `crates/ui/registry/message/message.rs`.
   the sender, time, reaction count and edited state.
 
 `day_divider` and `new_messages_divider` draw the date pill and the destructive
-"New messages" rule. Message content, grouping rules, time formatting and the
+"New messages" rule; `new_messages_day_divider` draws both as one line when the
+day's first message is the first unread. `actions_inset(true)` keeps the action
+bar inside the row, for a row under a divider or a code block it would cover. Message content, grouping rules, time formatting and the
 emoji picker stay with the application.
 
 `copy_prefix("Ada [12:24]: ")` names the message in copies that span several

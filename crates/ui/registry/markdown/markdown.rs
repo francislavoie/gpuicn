@@ -1215,6 +1215,12 @@ impl MarkdownPlugin for MarkdownBlocks {
                     .markdown(markdown),
                 )
             }
+            // A chat message's section break: a hairline with a little room,
+            // not the document rule's two blank lines around it.
+            markdown_ast::Node::ThematicBreak(_) => {
+                let markdown = cx.node_source(node).unwrap_or("---").to_string();
+                Some(MarkdownNode::new("gpuicn-blocks", Block::Rule).markdown(markdown))
+            }
             _ => None,
         }
     }
@@ -1223,6 +1229,14 @@ impl MarkdownPlugin for MarkdownBlocks {
         match node.data::<Block>() {
             Some(Block::Table(table)) => self.render_table(node, table, window, cx),
             Some(Block::Heading(heading)) => self.render_heading(node, heading, window, cx),
+            Some(Block::Rule) => {
+                let theme = UiTheme::read(cx);
+                div()
+                    .w_full()
+                    .py(theme.space(1.))
+                    .child(div().h(px(1.)).bg(theme.colors.border))
+                    .into_any_element()
+            }
             None => div().child(node.as_text().to_string()).into_any_element(),
         }
     }
@@ -1233,6 +1247,7 @@ impl MarkdownPlugin for MarkdownBlocks {
 enum Block {
     Table(TableBlock),
     Heading(HeadingBlock),
+    Rule,
 }
 
 fn collect_simple_inline(
@@ -1585,6 +1600,40 @@ mod image_tests {
         let button = cx.update(|window, _| window.find_by_label("Load image from cdn.example.com"));
         cx.simulate_click(button.bounds().center(), gpui_kit::Modifiers::default());
         assert_eq!(loads.load(Ordering::SeqCst), 1);
+    }
+
+    struct Rules;
+
+    impl Render for Rules {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let block = |id: &'static str, source: &'static str| {
+                div()
+                    .debug_selector(move || id.into())
+                    .child(markdown(id, source, cx))
+            };
+            div()
+                .w(px(480.))
+                .flex()
+                .flex_col()
+                .child(block("plain", "Above\n\nBelow"))
+                .child(block("ruled", "Above\n\n---\n\nBelow"))
+        }
+    }
+
+    /// A `---` in a message is a hairline with a little room, about a line
+    /// in all, not the two blank lines a document puts around a rule.
+    #[gpui_kit::test]
+    fn a_rule_takes_about_a_line(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let window = cx.add_window(|_, _| Rules);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let mut height = |id: &'static str| cx.debug_bounds(id).expect(id).size.height;
+        let added = height("ruled") - height("plain");
+        assert!(
+            added > px(12.) && added <= px(26.),
+            "the rule adds {added:?}"
+        );
     }
 
     struct Emoji {
