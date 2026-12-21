@@ -18,7 +18,7 @@ Add the crate next to the GPUI Kit version it pins:
 ```toml
 [dependencies]
 gpuicn = "=0.15.8"
-gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
 ```
 
 Import GPUI types through `gpui_kit`, so your views and the components share

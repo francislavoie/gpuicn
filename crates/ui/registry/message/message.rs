@@ -12,13 +12,16 @@ use std::{
 
 use gpui_icons::{LucideIcon, lucide};
 use gpui_kit::{
-    AnyElement, AnyView, App, Axis, Bounds, ClickEvent, ElementId, FontWeight, ImageSource,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    AnyElement, AnyView, App, Axis, Bounds, ClickEvent, CursorStyle, Element, ElementId, EntityId,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, ImageSource, InspectorElementId,
+    InteractiveElement as _, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    Window, div, prelude::FluentBuilder as _, px, relative,
 };
 
-use gpui_kit::base::{ElementExt as _, GlobalState, TextSelection};
+use gpui_kit::base::{
+    ElementExt as _, TextSelection, TextSelectionHandle, TextSelectionRegistration,
+};
 
 use super::button::{Button, ButtonSize, ButtonVariant};
 use super::theme::{
@@ -139,8 +142,6 @@ struct RowState {
     bar_hovered: Cell<bool>,
     /// The press that may become the row's click.
     press: RefCell<Option<MouseDownEvent>>,
-    /// Set while the current press started on the row's blank space.
-    blank_press: Cell<bool>,
 }
 
 impl RowState {
@@ -181,6 +182,7 @@ pub struct Message {
     on_retry: Option<Handler>,
     on_delete: Option<Handler>,
     copy_prefix: Option<SharedString>,
+    copy_source: Option<SharedString>,
 }
 
 impl Message {
@@ -216,6 +218,7 @@ impl Message {
             on_retry: None,
             on_delete: None,
             copy_prefix: None,
+            copy_source: None,
         }
     }
     /// Chooses the standard or compact row layout.
@@ -350,6 +353,15 @@ impl Message {
         self.copy_prefix = Some(prefix.into());
         self
     }
+    /// Names this message's source, such as its Markdown as written, for a
+    /// copy that takes in the whole message: from its name or time (or the
+    /// top of a row without them) to its end. [`set_copy_sources`] turns
+    /// `key` back into the source; without one, or for a selection of part
+    /// of the message, the copy is the rendered text. Needs `copy_prefix`.
+    pub fn copy_source(mut self, key: impl Into<SharedString>) -> Self {
+        self.copy_source = Some(key.into());
+        self
+    }
     /// Sets the reaction chips shown under the body.
     pub fn reactions(mut self, reactions: impl IntoIterator<Item = Reaction>) -> Self {
         self.reactions = reactions.into_iter().collect();
@@ -475,6 +487,19 @@ impl RenderOnce for Message {
             theme.space(8.)
         };
 
+        // The name and time take part in a text selection as one unit each,
+        // highlighted and copied with the text around them.
+        let header_part = |part: &'static str, text: &SharedString, element: AnyElement| {
+            selection_unit(
+                (self.id.clone(), part),
+                header_copy_text(
+                    self.copy_prefix.as_deref(),
+                    self.copy_source.as_deref(),
+                    text,
+                ),
+                element,
+            )
+        };
         let gutter_content = if compact {
             // Compact rows always show the time, so the gutter has a fixed
             // width and the body lines up from row to row.
@@ -483,14 +508,15 @@ impl RenderOnce for Message {
                     .clone()
                     .or(self.timestamp.clone())
                     .map(|time| {
-                        time_tooltip(
+                        let label = time_tooltip(
                             text::xs(div(), &theme).id((self.id.clone(), "gutter-time")),
                             self.timestamp_tooltip.clone(),
                         )
                         .line_height(theme.text(20.))
                         .text_color(colors.muted_foreground)
                         .whitespace_nowrap()
-                        .child(time)
+                        .child(time.clone());
+                        header_part("gutter-time-text", &time, label.into_any_element())
                     }),
             )
         } else if self.continuation {
@@ -566,7 +592,7 @@ impl RenderOnce for Message {
                 .gap(theme.space(2.))
                 .min_w_0()
                 .children(author.take().map(|author| {
-                    div()
+                    let name = div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(theme.text(14.))
                         .text_color(colors.foreground)
@@ -575,17 +601,23 @@ impl RenderOnce for Message {
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .child(author)
+                        .into_any_element();
+                    match &self.author {
+                        Some(text) => header_part("author-text", text, name),
+                        None => name,
+                    }
                 }))
                 .children(author_hover)
                 .children(self.timestamp.clone().map(|time| {
-                    time_tooltip(
+                    let label = time_tooltip(
                         div().id((self.id.clone(), "timestamp")),
                         self.timestamp_tooltip.clone(),
                     )
                     .flex_shrink_0()
                     .text_size(theme.text(12.))
                     .text_color(colors.muted_foreground)
-                    .child(time)
+                    .child(time.clone());
+                    header_part("timestamp-text", &time, label.into_any_element())
                 }))
                 .children(std::mem::take(&mut header_children))
         });
@@ -671,11 +703,16 @@ impl RenderOnce for Message {
             .then(|| author.take())
             .flatten()
             .map(|author| {
-                div()
+                let name = div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors.foreground)
                     .whitespace_nowrap()
                     .child(author)
+                    .into_any_element();
+                match &self.author {
+                    Some(text) => header_part("author-text", text, name),
+                    None => name,
+                }
             });
         let inline_header =
             (compact && !self.continuation && !header_children.is_empty()).then(|| {
@@ -717,6 +754,7 @@ impl RenderOnce for Message {
 
         let permalink = colors.warning;
         let copy_prefix = self.copy_prefix.clone();
+        let copy_source = self.copy_source.clone();
         let marker_id = self.id.clone();
         let root = div()
             .id(self.id.clone())
@@ -752,33 +790,20 @@ impl RenderOnce for Message {
                 row.opacity(0.6)
             })
             .when_some(copy_prefix.clone(), |row, prefix| {
-                row.child(copy_marker(&marker_id, &prefix, false, &theme))
+                row.child(copy_marker(
+                    &marker_id,
+                    'S',
+                    &keyed(&prefix, copy_source.as_deref()),
+                    false,
+                    &theme,
+                ))
             })
             .child(gutter_content)
             .child(body)
-            // A press on blank space in the row (beside short lines, between
-            // blocks) is not the start of a text selection, as in a native
-            // chat client; a press on text still starts one, and Shift
-            // still extends the current selection.
-            // The claim is the row's own, so its click still opens it.
-            .capture_any_mouse_down({
-                let state = row_state.clone();
-                move |_, _, _| state.blank_press.set(false)
-            })
-            .on_mouse_down(MouseButton::Left, {
-                let state = row_state.clone();
-                move |event, window, cx| {
-                    if event.click_count == 1
-                        && !event.modifiers.shift
-                        && !press::claimed(cx)
-                        && !TextSelection::is_selectable_at(event.position, window, cx)
-                    {
-                        GlobalState::init(cx);
-                        GlobalState::suppress_text_selection(cx);
-                        state.blank_press.set(true);
-                    }
-                }
-            })
+            // A press on blank space in the row (beside a short line, in a
+            // code block's padding, between blocks) starts a selection from
+            // the nearest text, as in a browser. A press that does not drag
+            // selects nothing, so the row's click still opens it.
             .when_some(self.on_click, |row, handler| {
                 // A press on a control in the row (a button, a link card, a
                 // reaction, "Show more") is that control's: it claims the
@@ -814,7 +839,7 @@ impl RenderOnce for Message {
                             up: event.clone(),
                         });
                         if is_plain_click(&click)
-                            && (!press::claimed(cx) || state.blank_press.get())
+                            && !press::claimed(cx)
                             && !TextSelection::has_selection(window, cx)
                         {
                             handler(&click, window, cx)
@@ -858,7 +883,8 @@ impl RenderOnce for Message {
                 )
             })
             .when_some(copy_prefix, |row, prefix| {
-                row.child(copy_marker(&marker_id, &prefix, true, &theme))
+                let mark = keyed(&prefix, copy_source.as_deref());
+                row.child(copy_marker(&marker_id, 'E', &mark, true, &theme))
             });
         apply_style(root, &self.style)
     }
@@ -1005,6 +1031,7 @@ fn copy_token() -> &'static str {
 }
 
 /// A marker's text: its kind, its prefix in hex, and this process's token.
+#[cfg(test)]
 fn marker_text(kind: char, prefix: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let token = copy_token();
@@ -1028,12 +1055,32 @@ fn marker_text(kind: char, prefix: &str) -> String {
     out
 }
 
+/// A marker's text from its fields already in hex, `:` between them.
+fn marker_hex_text(kind: char, mark: &str) -> String {
+    let token = copy_token();
+    let mut out = String::with_capacity(
+        MARK_OPEN.len_utf8()
+            + 1
+            + mark.len()
+            + MARK_TOKEN.len_utf8()
+            + token.len()
+            + MARK_CLOSE.len_utf8(),
+    );
+    out.push(MARK_OPEN);
+    out.push(kind);
+    out.push_str(mark);
+    out.push(MARK_TOKEN);
+    out.push_str(token);
+    out.push(MARK_CLOSE);
+    out
+}
+
 /// An invisible selectable marker at the top (`end` false) or bottom of a
 /// copy group. A selection that reaches past it takes its text, which
 /// [`apply_copy_prefixes`] turns back into the group's prefix. It is a
 /// Markdown view so it joins the selection in paint order, like the bodies.
-fn copy_marker(id: &ElementId, prefix: &str, end: bool, theme: &UiTheme) -> AnyElement {
-    let text = marker_text(if end { 'E' } else { 'S' }, prefix);
+fn copy_marker(id: &ElementId, kind: char, mark: &str, end: bool, theme: &UiTheme) -> AnyElement {
+    let text = marker_hex_text(kind, mark);
     div()
         .absolute()
         .left_0()
@@ -1071,9 +1118,71 @@ pub fn selection_group(
     let prefix = prefix.into();
     div()
         .relative()
-        .child(copy_marker(&id, &prefix, false, theme))
+        .child(copy_marker(&id, 'S', &hex(&prefix), false, theme))
         .child(content)
-        .child(copy_marker(&id, &prefix, true, theme))
+        .child(copy_marker(&id, 'E', &hex(&prefix), true, theme))
+}
+
+/// The markers that make a region, such as a quoted message, copy as a
+/// Markdown quote: `> ` before each of its lines, under a `> {header}`
+/// line when the selection takes in its start. Place them, absolute, in a
+/// `relative` parent around the region.
+#[doc(hidden)]
+pub fn quote_markers(id: &ElementId, header: &str, theme: &UiTheme) -> (AnyElement, AnyElement) {
+    (
+        copy_marker(id, 'Q', &hex(header), false, theme),
+        copy_marker(id, 'q', "", true, theme),
+    )
+}
+
+fn hex(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A marker's payload: `prefix`, and the group's source key when it has one.
+fn keyed(prefix: &str, key: Option<&str>) -> String {
+    match key {
+        Some(key) => format!("{}:{}", hex(prefix), hex(key)),
+        None => hex(prefix),
+    }
+}
+
+/// What a copy of a whole message takes in place of its rendered text.
+pub struct CopySource {
+    /// The text to copy, such as the message's Markdown as written.
+    pub source: String,
+    /// The message's text as it reads, near enough to tell a selection that
+    /// ends at its last word: only its letters and digits are compared.
+    pub text: String,
+}
+
+/// Turns a [`Message::copy_source`] key back into what a copy of the whole
+/// message takes, or `None` to copy its rendered text.
+type CopySourceFn = dyn Fn(&str, &App) -> Option<CopySource>;
+
+struct CopySources(Rc<CopySourceFn>);
+
+impl gpui_kit::Global for CopySources {}
+
+/// Sets how [`Message::copy_source`] keys turn into what a copy of a whole
+/// message takes, such as the message's Markdown as written.
+pub fn set_copy_sources(
+    cx: &mut App,
+    sources: impl Fn(&str, &App) -> Option<CopySource> + 'static,
+) {
+    cx.set_global(CopySources(Rc::new(sources)));
+}
+
+/// The text a copy of the window's selection takes: [`apply_copy_prefixes`]
+/// with the sources set by [`set_copy_sources`].
+pub fn selection_copy_text(window: &mut Window, cx: &mut App) -> String {
+    let text = TextSelection::selected_text(window, cx);
+    let sources = cx
+        .try_global::<CopySources>()
+        .map(|sources| sources.0.clone());
+    apply_copy_prefixes_with(&text, |key| {
+        sources.as_ref().and_then(|source| source(key, cx))
+    })
 }
 
 /// Whether a selection's text crosses a copy group's edge.
@@ -1082,93 +1191,422 @@ pub fn has_copy_groups(text: &str) -> bool {
     next_marker(text).is_some()
 }
 
-/// The first copy-group marker in `text`: where it starts and ends, whether
-/// it ends a group, and its prefix. Only a marker this process drew, with its
-/// token, counts; any other text, well formed or not, is the reader's own.
-fn next_marker(text: &str) -> Option<(std::ops::Range<usize>, bool, String)> {
+/// A copy-group marker found in a selection's text.
+enum Marker {
+    /// A group starts, with its prefix and its [`Message::copy_source`] key
+    /// (empty without one).
+    Start(String, String),
+    /// A name or time: its group's prefix, its own text and its group's key.
+    Header(String, String, String),
+    /// A group ends, with its prefix. Its source key, also in the marker,
+    /// came with its start.
+    End(String),
+    /// A quoted region starts, with its header.
+    QuoteStart(String),
+    /// A quoted region ends.
+    QuoteEnd,
+}
+
+/// The first copy-group marker in `text`: where it is, and what it says.
+/// Only a marker this process drew, ending with its token, counts; any other
+/// text, well formed or not, is the reader's own.
+fn next_marker(text: &str) -> Option<(std::ops::Range<usize>, Marker)> {
     let token = copy_token();
     let mut from = 0;
     while let Some(found) = text[from..].find(MARK_OPEN) {
         let open = from + found;
         let after = &text[open + MARK_OPEN.len_utf8()..];
         let kind = after.chars().next();
-        let hex: &str = after
+        let payload: &str = after
             .get(1..)
             .map(|rest| {
                 let len = rest
-                    .find(|c: char| !matches!(c, '0'..='9' | 'a'..='f'))
+                    .find(|c: char| !matches!(c, '0'..='9' | 'a'..='f' | ':'))
                     .unwrap_or(rest.len());
                 &rest[..len]
             })
             .unwrap_or_default();
-        let signed = after
-            .get(1 + hex.len()..)
-            .and_then(|rest| rest.strip_prefix(MARK_TOKEN))
-            .and_then(|rest| rest.strip_prefix(token))
+        let closed = after
+            .get(1 + payload.len()..)
             .is_some_and(|rest| rest.starts_with(MARK_CLOSE));
-        if matches!(kind, Some('S' | 'E')) && hex.len().is_multiple_of(2) && signed {
-            let bytes: Vec<u8> = (0..hex.len() / 2)
-                .filter_map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
-                .collect();
-            let end = open
-                + MARK_OPEN.len_utf8()
-                + 1
-                + hex.len()
-                + MARK_TOKEN.len_utf8()
-                + token.len()
-                + MARK_CLOSE.len_utf8();
-            return Some((
-                open..end,
-                kind == Some('E'),
-                String::from_utf8_lossy(&bytes).into_owned(),
-            ));
+        // The fields before the token, for a marker this process drew.
+        let fields = payload
+            .strip_suffix(token)
+            .and_then(|rest| rest.strip_suffix(MARK_TOKEN));
+        if closed && let Some(marker) = fields.and_then(|fields| parse_marker(kind, fields)) {
+            let end = open + MARK_OPEN.len_utf8() + 1 + payload.len() + MARK_CLOSE.len_utf8();
+            return Some((open..end, marker));
         }
         from = open + MARK_OPEN.len_utf8();
     }
     None
 }
 
-/// Turns the copy-group markers in a selection's text into prefixes: when
-/// the selection covers more than one group, each group's text becomes one
-/// line that starts with its prefix; otherwise the markers are dropped.
+/// The marker of `kind` with `payload` (hex fields split by `:`), when it
+/// is well formed.
+fn parse_marker(kind: Option<char>, payload: &str) -> Option<Marker> {
+    let decode = |hex: &str| -> Option<String> {
+        if !hex.len().is_multiple_of(2) {
+            return None;
+        }
+        let bytes: Vec<u8> = (0..hex.len() / 2)
+            .filter_map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
+            .collect();
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let fields: Vec<&str> = payload.split(':').collect();
+    match (kind?, fields.as_slice()) {
+        ('S', [prefix]) => Some(Marker::Start(decode(prefix)?, String::new())),
+        ('S', [prefix, key]) => Some(Marker::Start(decode(prefix)?, decode(key)?)),
+        ('H', [prefix, part]) => Some(Marker::Header(
+            decode(prefix)?,
+            decode(part)?,
+            String::new(),
+        )),
+        ('H', [prefix, part, key]) => {
+            Some(Marker::Header(decode(prefix)?, decode(part)?, decode(key)?))
+        }
+        ('E', [prefix]) | ('E', [prefix, _]) => decode(prefix).map(Marker::End),
+        ('Q', [header]) => decode(header).map(Marker::QuoteStart),
+        ('q', [""]) => Some(Marker::QuoteEnd),
+        _ => None,
+    }
+}
+
+/// Turns the copy-group markers in a selection's text into prefixes. A
+/// group whose start is in the selection (its name or time, or the top of a
+/// row without them) becomes one line that starts with its prefix; text the
+/// selection took up from the middle of a group, and text outside groups,
+/// keeps no prefix. A selection of a name or time alone copies its text.
+/// A quoted region copies as a Markdown quote.
 /// `copy_selection` calls this, so apps only need it for their own copy.
 pub fn apply_copy_prefixes(text: &str) -> String {
+    apply_copy_prefixes_with(text, |_| None)
+}
+
+/// [`apply_copy_prefixes`], where a whole message with a
+/// [`Message::copy_source`] key copies as `source(key)` when that is set. A
+/// selection takes in a whole message when it runs from its name or time
+/// (or the top of a row without them) past its end, or to its last word.
+pub fn apply_copy_prefixes_with(text: &str, source: impl Fn(&str) -> Option<CopySource>) -> String {
     if !has_copy_groups(text) {
         return text.to_string();
     }
-    let mut segments: Vec<(Option<String>, String)> = Vec::new();
-    let mut current: Option<String> = None;
-    let mut buffer = String::new();
+    let mut copy = Copy::default();
+    // The names and times taken in, for a selection of nothing else.
+    let mut header: Vec<String> = Vec::new();
     let mut rest = text;
-    while let Some((range, end, prefix)) = next_marker(rest) {
-        buffer.push_str(&rest[..range.start]);
+    while let Some((range, marker)) = next_marker(rest) {
+        copy.buffer.push_str(&rest[..range.start]);
         rest = &rest[range.end..];
-        if end {
-            // A group ends: what came before is its text, even when the
-            // selection began inside it, after its start marker.
-            segments.push((Some(prefix), std::mem::take(&mut buffer)));
-            current = None;
-        } else {
+        match marker {
             // A group starts: what came before belongs to the group already open.
-            segments.push((current.take(), std::mem::take(&mut buffer)));
-            current = Some(prefix);
+            Marker::Start(prefix, key) => copy.start_group(prefix, key),
+            // A name or time: it starts its group, as its start marker does,
+            // and stands in for its text.
+            Marker::Header(prefix, part, key) => {
+                header.push(part);
+                if copy.group.as_ref().map(|group| &group.prefix) != Some(&prefix) {
+                    copy.start_group(prefix, key);
+                }
+            }
+            // A group ends: what came before is its text, prefixed only when
+            // the selection took in the group's start, and replaced by its
+            // source when it took in all of it.
+            Marker::End(prefix) => {
+                copy.flush();
+                if let Some(group) = copy.group.take().filter(|group| group.prefix == prefix) {
+                    copy.take_source(group, true, &source);
+                }
+                copy.pending = None;
+            }
+            // A quoted region starts, under its header.
+            Marker::QuoteStart(quote_header) => {
+                copy.flush();
+                if let Some(prefix) = copy.pending.take() {
+                    copy.lines.push(prefix.trim_end().to_string());
+                }
+                copy.lines.push(format!("> {quote_header}"));
+                copy.quote = true;
+            }
+            // A quoted region ends; one the selection entered from its middle
+            // is quoted all the same.
+            Marker::QuoteEnd => {
+                copy.quote = true;
+                copy.flush();
+                copy.quote = false;
+            }
         }
     }
-    buffer.push_str(rest);
-    segments.push((current, buffer));
-    let segments: Vec<_> = segments
-        .into_iter()
-        .map(|(prefix, text)| (prefix, text.trim().to_string()))
-        .filter(|(_, text)| !text.is_empty())
-        .collect();
-    if segments.len() < 2 {
-        return segments.into_iter().map(|(_, text)| text).collect();
+    copy.buffer.push_str(rest);
+    copy.flush();
+    // A selection that ends inside a message it started at takes it whole
+    // when it reached its last word.
+    if let Some(group) = copy.group.take() {
+        copy.take_source(group, false, &source);
     }
-    segments
-        .into_iter()
-        .map(|(prefix, text)| format!("{}{text}", prefix.unwrap_or_default()))
-        .collect::<Vec<_>>()
-        .join("\n")
+    if copy.lines.is_empty() {
+        return header.join(" ");
+    }
+    copy.lines.join("\n")
+}
+
+/// The copy [`apply_copy_prefixes_with`] builds, line by line.
+#[derive(Default)]
+struct Copy {
+    lines: Vec<String>,
+    /// Text since the last marker.
+    buffer: String,
+    /// The prefix of the group whose start the selection took in, until its
+    /// first text takes it.
+    pending: Option<String>,
+    /// That group.
+    group: Option<Group>,
+    /// Inside a quoted region.
+    quote: bool,
+}
+
+/// A group whose start a selection took in.
+struct Group {
+    prefix: String,
+    /// Its [`Message::copy_source`] key, empty without one.
+    key: String,
+    /// The line of the copy it starts on.
+    first_line: usize,
+    /// The text selected in it so far.
+    text: String,
+}
+
+impl Copy {
+    fn start_group(&mut self, prefix: String, key: String) {
+        self.flush();
+        self.pending = Some(prefix.clone());
+        self.group = Some(Group {
+            prefix,
+            key,
+            first_line: self.lines.len(),
+            text: String::new(),
+        });
+    }
+
+    /// Replaces `group`'s lines with its source when the selection took it
+    /// in whole: past its end (`ended`), or up to its last word.
+    fn take_source(
+        &mut self,
+        group: Group,
+        ended: bool,
+        source: &impl Fn(&str) -> Option<CopySource>,
+    ) {
+        if group.key.is_empty() {
+            return;
+        }
+        let Some(copy) = source(&group.key) else {
+            return;
+        };
+        if !ended && !reaches_the_end(&group.text, &copy.text) {
+            return;
+        }
+        self.lines.truncate(group.first_line);
+        self.lines
+            .push(join_copy_prefix(&group.prefix, copy.source.trim()));
+    }
+
+    fn flush(&mut self) {
+        let buffer = std::mem::take(&mut self.buffer);
+        if let Some(group) = &mut self.group {
+            group.text.push_str(&buffer);
+        }
+        let text = buffer.trim();
+        if text.is_empty() {
+            return;
+        }
+        if self.quote {
+            self.lines.extend(
+                text.lines()
+                    .map(|line| format!("> {line}").trim_end().to_string()),
+            );
+        } else {
+            self.lines
+                .push(format!("{}{text}", self.pending.take().unwrap_or_default()));
+        }
+    }
+}
+
+/// Whether `selected`, a message's text from its start, is all of `text`,
+/// its whole text as it reads: whether the selection ends where the
+/// message ends, not just on the same words. Its letters and digits must
+/// match, and so must its last character, so a selection that stops short
+/// of a closing emoji or mark (`done` of `done ✅`) is not the whole message.
+/// Formatting renders spaces and marks differently, so the rest is not
+/// compared; when the two differ otherwise, the copy keeps the rendered text.
+fn reaches_the_end(selected: &str, text: &str) -> bool {
+    let letters = |text: &str| -> Vec<char> {
+        text.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let last = |text: &str| text.trim_end().chars().next_back();
+    let (selected_letters, text_letters) = (letters(selected), letters(text));
+    !text_letters.is_empty() && selected_letters == text_letters && last(selected) == last(text)
+}
+
+/// `text` after a copy's `prefix`, such as `"Ada [12:24]: "`, on the line
+/// below it when `text` starts with a Markdown block (a code fence, list,
+/// quote, table or heading) that only reads as one at the start of a line.
+pub fn join_copy_prefix(prefix: &str, text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default().trim_start();
+    let ordered = first.split_once(['.', ')']).is_some_and(|(number, rest)| {
+        !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) && rest.starts_with(' ')
+    });
+    let block = ["```", "~~~", "- ", "* ", "+ ", "> ", "|", "#"]
+        .iter()
+        .any(|start| first.starts_with(start))
+        || ordered;
+    if block && !prefix.is_empty() {
+        format!("{}\n{text}", prefix.trim_end())
+    } else {
+        format!("{prefix}{text}")
+    }
+}
+
+/// What a name or time copies: its group's marker holding `text`, when the
+/// row is a copy group, so the copy reads one line per message.
+fn header_copy_text(prefix: Option<&str>, key: Option<&str>, text: &str) -> SharedString {
+    let Some(prefix) = prefix else {
+        return text.to_string().into();
+    };
+    let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+    let key = key.map(|key| format!(":{}", hex(key))).unwrap_or_default();
+    marker_hex_text('H', &format!("{}:{}{key}", hex(prefix), hex(text))).into()
+}
+
+/// `child`, taking part in the window's text selection as one unit: a
+/// selection that reaches it highlights all of it and copies `copy`. Over
+/// it the pointer is the text cursor, unless `child` sets its own.
+fn selection_unit(
+    id: impl Into<ElementId>,
+    copy: impl Into<SharedString>,
+    child: AnyElement,
+) -> AnyElement {
+    SelectionUnit {
+        id: id.into(),
+        copy: copy.into(),
+        child,
+    }
+    .into_any_element()
+}
+
+struct SelectionUnit {
+    id: ElementId,
+    copy: SharedString,
+    child: AnyElement,
+}
+
+/// What a [`SelectionUnit`] keeps between frames.
+struct UnitState {
+    handle: TextSelectionHandle,
+    copy: SharedString,
+    /// The view that last painted the unit, drawn again when its selection
+    /// changes; a cached view would otherwise replay the old highlight.
+    view: Rc<std::cell::Cell<Option<EntityId>>>,
+    _changed: Subscription,
+}
+
+impl Element for SelectionUnit {
+    type RequestLayoutState = (TextSelectionHandle, Rc<std::cell::Cell<Option<EntityId>>>);
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let copy = self.copy.clone();
+        let state = window.with_element_state(
+            global_id.expect("a selection unit has an id"),
+            |state: Option<UnitState>, _| {
+                let state = state.unwrap_or_else(|| {
+                    let handle = TextSelectionHandle::new(copy.to_string(), cx);
+                    let view = Rc::new(std::cell::Cell::new(None));
+                    let changed = handle.subscribe(
+                        {
+                            let view = view.clone();
+                            move |_, cx| {
+                                if let Some(view) = view.get() {
+                                    cx.notify(view);
+                                }
+                            }
+                        },
+                        cx,
+                    );
+                    UnitState {
+                        handle,
+                        copy: copy.clone(),
+                        view,
+                        _changed: changed,
+                    }
+                });
+                if state.copy != copy {
+                    state.handle.set_fallback_copy_text(copy.to_string(), cx);
+                }
+                let state = UnitState { copy, ..state };
+                ((state.handle.clone(), state.view.clone()), state)
+            },
+        );
+        (self.child.request_layout(window, cx), state)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Hitbox {
+        // Under the child's own hitboxes, so a control in it keeps its press.
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.child.prepaint(window, cx);
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (handle, view): &mut Self::RequestLayoutState,
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        view.set(Some(window.current_view()));
+        // Registered as it paints, so it takes its place in reading order
+        // among the Markdown views around it.
+        let registration = TextSelectionRegistration::new(hitbox.clone(), bounds)
+            .in_paint_order()
+            .with_text_bounds(vec![bounds])
+            .with_rendered_element(handle, window, cx);
+        handle.register(registration, window, cx);
+        if handle.snapshot(cx).is_some() {
+            let color = gpui_kit::base::Theme::global(cx).tokens.colors.selection;
+            window.paint_quad(gpui_kit::fill(bounds, color));
+        }
+        window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        self.child.paint(window, cx);
+    }
 }
 
 /// Adds the full-date tooltip to a time label when one is set.
@@ -1452,19 +1890,43 @@ mod tests {
     #[test]
     fn copy_markers_become_one_line_per_group() {
         let mark = marker_text;
-        // Starts inside Ada's message and ends inside Niklaus's.
+        let ada = "Ada [12:24]: ";
+        let niklaus = "Niklaus [12:24]: ";
+        // From Ada's name to inside Niklaus's message.
         let text = format!(
-            "worked!\n{}\n{}\nBack online.",
-            mark('E', "Ada [12:24]: "),
-            mark('S', "Niklaus [12:24]: ")
+            "{}\n{}\nworked!\n{}\n{}\n{}\nBack online.",
+            header_copy_text(Some(ada), None, "Ada"),
+            header_copy_text(Some(ada), None, "12:24"),
+            mark('E', ada),
+            mark('S', niklaus),
+            header_copy_text(Some(niklaus), None, "Niklaus"),
         );
         assert_eq!(
             apply_copy_prefixes(&text),
             "Ada [12:24]: worked!\nNiklaus [12:24]: Back online."
         );
-        // Only one group has text: no prefix.
+        // From inside Ada's message: her name is not selected, so her text
+        // has no prefix.
+        let text = format!(
+            "worked!\n{}\n{}\nBack online.",
+            mark('E', ada),
+            mark('S', niklaus)
+        );
+        assert_eq!(
+            apply_copy_prefixes(&text),
+            "worked!\nNiklaus [12:24]: Back online."
+        );
+        // A continuation row has no name; its start stands in for it.
         let text = format!("{}\nhello", mark('S', "Ada: "));
-        assert_eq!(apply_copy_prefixes(&text), "hello");
+        assert_eq!(apply_copy_prefixes(&text), "Ada: hello");
+        // A name or time alone copies as itself.
+        let text = format!(
+            "{}\n{}",
+            header_copy_text(Some(ada), None, "Ada"),
+            header_copy_text(Some(ada), None, "12:24"),
+        );
+        assert_eq!(apply_copy_prefixes(&text), "Ada 12:24");
+        assert_eq!(header_copy_text(None, None, "Ada").as_ref(), "Ada");
         assert_eq!(apply_copy_prefixes("plain"), "plain");
         // The marker characters in the reader's own text stay as they are.
         for own in [
@@ -1511,6 +1973,117 @@ mod tests {
         // One process, one token.
         assert_eq!(copy_token(), copy_token());
         assert_eq!(copy_token().len(), 32);
+    }
+
+    #[test]
+    fn a_whole_message_copies_its_source_and_a_quote_copies_as_a_quote() {
+        let mark = marker_hex_text;
+        let ada = "Ada [12:24]: ";
+        let end = |key: &str| mark('E', &format!("{}:{}", hex(ada), hex(key)));
+        let source = |key: &str| {
+            (key == "p1").then(|| CopySource {
+                source: "**Ship it** after `review`".into(),
+                text: "Ship it after review".into(),
+            })
+        };
+        // From Ada's name to her message's end: its source, prefixed.
+        let name = header_copy_text(Some(ada), Some("p1"), "Ada");
+        let whole = format!("{name}\nShip it after review\n{}", end("p1"));
+        assert_eq!(
+            apply_copy_prefixes_with(&whole, source),
+            "Ada [12:24]: **Ship it** after `review`"
+        );
+        // From her name to her last word, short of the end marker: whole too.
+        let to_last_word = format!("{name}\nShip it after review");
+        assert_eq!(
+            apply_copy_prefixes_with(&to_last_word, source),
+            "Ada [12:24]: **Ship it** after `review`"
+        );
+        // From her name to the middle: the rendered text.
+        let to_middle = format!("{name}\nShip it after");
+        assert_eq!(
+            apply_copy_prefixes_with(&to_middle, source),
+            "Ada [12:24]: Ship it after"
+        );
+        // From her name to the end of an opening the message ends with too:
+        // only what was selected.
+        let repeats = |key: &str| {
+            (key == "p1").then(|| CopySource {
+                source: "Release notes posted.\n\nAsk here.\n\nRelease notes posted.".into(),
+                text: "Release notes posted.\nAsk here.\nRelease notes posted.".into(),
+            })
+        };
+        // From her name to the last word, short of a closing emoji: only
+        // what was selected.
+        let emoji = |key: &str| {
+            (key == "p1").then(|| CopySource {
+                source: "Ship it, **done** ✅".into(),
+                text: "Ship it, done ✅".into(),
+            })
+        };
+        let to_done = format!("{name}\nShip it, done");
+        assert_eq!(
+            apply_copy_prefixes_with(&to_done, emoji),
+            "Ada [12:24]: Ship it, done"
+        );
+        let to_emoji = format!("{name}\nShip it, done ✅");
+        assert_eq!(
+            apply_copy_prefixes_with(&to_emoji, emoji),
+            "Ada [12:24]: Ship it, **done** ✅"
+        );
+        let to_first = format!("{name}\nRelease notes posted.");
+        assert_eq!(
+            apply_copy_prefixes_with(&to_first, repeats),
+            "Ada [12:24]: Release notes posted."
+        );
+        // Without a source for its key, or without one at all: the text.
+        assert_eq!(
+            apply_copy_prefixes_with(&whole, |_| None),
+            "Ada [12:24]: Ship it after review"
+        );
+        // Part of the message: the rendered text, with no prefix.
+        let part = format!("after review\n{}", end("p1"));
+        assert_eq!(apply_copy_prefixes_with(&part, source), "after review");
+
+        // A quoted message inside a message copies as a Markdown quote,
+        // under its author and time when the selection took in its start.
+        let quoted = format!(
+            "{}\nSee this\n{}\nFirst line\nSecond line\n{}\n{}",
+            mark('S', &hex(ada)),
+            mark('Q', &hex("**Lena** [09:12]:")),
+            mark('q', ""),
+            end("p2"),
+        );
+        assert_eq!(
+            apply_copy_prefixes(&quoted),
+            "Ada [12:24]: See this\n> **Lena** [09:12]:\n> First line\n> Second line"
+        );
+        // From the middle of the quote: its lines, still quoted.
+        let middle = format!("Second line\n{}\n{}", mark('q', ""), end("p2"));
+        assert_eq!(apply_copy_prefixes(&middle), "> Second line");
+    }
+    #[test]
+    fn a_message_that_starts_with_a_block_starts_below_its_prefix() {
+        let ada = "Ada [12:24]: ";
+        for block in [
+            "```\nlet x = 1;\n```",
+            "- one\n- two",
+            "1. one",
+            "> quoted",
+            "| a | b |",
+            "## Notes",
+        ] {
+            assert_eq!(
+                join_copy_prefix(ada, block),
+                format!("Ada [12:24]:\n{block}")
+            );
+        }
+        assert_eq!(join_copy_prefix(ada, "Ship it"), "Ada [12:24]: Ship it");
+        assert_eq!(
+            join_copy_prefix(ada, "2024 was long"),
+            "Ada [12:24]: 2024 was long"
+        );
+        assert_eq!(join_copy_prefix("", "- one"), "- one");
     }
     use gpui_kit::{Context, Pixels, Render, TestAppContext, VisualTestContext};
 

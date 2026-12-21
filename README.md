@@ -123,7 +123,7 @@ GPUI is Zed's UI framework, released from
 [zed-industries/gpui](https://github.com/zed-industries/gpui); apps and
 components import it as `gpui_kit::*`.
 
-Rust 1.100 or newer. gpuicn v0.15.8 targets GPUI Kit 1.0.0 and its pinned
+Rust 1.100 or newer. gpuicn v0.15.8 targets GPUI Kit 1.1.0 and its pinned
 GPUI 0.3.0 runtime; import GPUI types through `gpui_kit`. Apps on another
 GPUI revision must migrate first. macOS native builds need Xcode's Metal toolchain;
 Linux needs GPUI's system libraries (fontconfig, xcb, xkbcommon, Wayland), listed

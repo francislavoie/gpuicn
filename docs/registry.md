@@ -102,7 +102,7 @@ too when you pass them its types.
 
 ## Manual setup
 
-gpuicn v0.15.8 supports GPUI Kit 1.0.0 on its pinned GPUI 0.3.0
+gpuicn v0.15.8 supports GPUI Kit 1.1.0 on its pinned GPUI 0.3.0
 runtime. Keep these dependency pins together. Apps using another GPUI revision
 must migrate to this runtime before installing the components.
 
@@ -111,10 +111,10 @@ must migrate to this runtime before installing the components.
 web-time = "1.1"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 gpui-icons = "=0.11.0"
-gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
 
 [dev-dependencies]
-gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "x11", "component", "test-support"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "x11", "component", "test-support"] }
 ```
 
 Import GPUI types through `gpui_kit` so the application and installed components

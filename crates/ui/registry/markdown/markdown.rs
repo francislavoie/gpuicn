@@ -965,8 +965,9 @@ impl MarkdownBlocks {
                 markdown_with(id, source.clone(), blocks, cx)
             }
         };
-        // The block is selected and copied as a whole.
-        view.selectable(false)
+        // The block is selected and copied as a whole; its text still shows
+        // the text cursor, and its links the pointing hand.
+        view.selectable(false).cursor_text()
     }
 
     fn render_table(
@@ -1497,9 +1498,10 @@ pub fn selection_root(id: impl Into<ElementId>) -> gpui_kit::Stateful<gpui_kit::
 ///
 /// When the selection covers several messages with a
 /// [`Message::copy_prefix`](super::message::Message::copy_prefix), each
-/// message is one line that starts with its prefix.
+/// message is one line that starts with its prefix; a message it takes in
+/// whole copies its [`Message::copy_source`](super::message::Message::copy_source).
 pub fn copy_selection(window: &mut Window, cx: &mut App) -> bool {
-    let text = super::message::apply_copy_prefixes(&TextSelection::selected_text(window, cx));
+    let text = super::message::selection_copy_text(window, cx);
     let text = text.trim();
     if text.is_empty() {
         return false;
