@@ -6,6 +6,8 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+## 0.16.0
+
 ### Added
 
 - Message: `Message::copy_source(key)` and `set_copy_sources(cx, ...)`: a selection that takes in a whole message copies the app's source for it, such as its Markdown, after the prefix; part of a message still copies the rendered text. `selection_copy_text(window, cx)` returns what a copy takes, for an app's own Quote or Reply, and `join_copy_prefix` puts a source that starts with a Markdown block on the line below its prefix. A `QuotedMessage` copies as a Markdown quote.
