@@ -6,6 +6,12 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+## 0.16.1
+
+### Fixed
+
+- Input group and Number field: a focused field keeps its own fill. The focus ring, painted under the whole box, showed through and filled the field with the ring color, hiding the text. `focus::field_shown` now makes the fill opaque for every text field.
+
 ## 0.16.0
 
 ### Added

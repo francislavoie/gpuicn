@@ -949,12 +949,6 @@ impl InputCore {
                 focused,
                 self.invalid,
             )
-            // The ring is a shadow painted under the whole box; a translucent
-            // fill would show it across a tall textarea.
-            .when_some(
-                focused.then(|| theme.opaque(theme.control().background)),
-                |root, fill| root.bg(fill),
-            )
         } else {
             super::theme::primitives::text::sm(root, theme)
         };

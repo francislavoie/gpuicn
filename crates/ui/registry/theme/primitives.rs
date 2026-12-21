@@ -173,12 +173,15 @@ pub mod focus {
         ])
     }
     /// Draws [`field_ring`] on `element` while `focused`, for text fields:
-    /// inputs, textareas, number, time and grouped fields.
+    /// inputs, textareas, number, time and grouped fields. The ring is a
+    /// shadow painted under the whole box, so the field's translucent fill is
+    /// made opaque with it; otherwise the ring color fills the field.
     pub fn field_shown<T: Styled>(element: T, theme: &UiTheme, focused: bool, invalid: bool) -> T {
         if focused {
             super::super::apply_style(
                 element,
-                &field_ring(StyleRefinement::default(), theme, invalid),
+                &field_ring(StyleRefinement::default(), theme, invalid)
+                    .bg(theme.opaque(theme.control().background)),
             )
         } else {
             element

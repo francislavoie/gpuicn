@@ -44,3 +44,26 @@ fn pictures_carry_an_id_so_gifs_animate() {
     assert_eq!(image(gif()).id(), Some(image_id(&gif())));
     assert_ne!(image_id(&gif()), image_id(&other));
 }
+
+/// GPUI paints a shadow under the whole box, so a focused field's fill must
+/// be opaque or the ring color fills the field and hides its text.
+#[test]
+fn a_focused_field_hides_its_ring_behind_an_opaque_fill() {
+    use gpui_kit::{Fill, Styled as _, div};
+    use gpuicn::theme::primitives::focus;
+    for theme in [UiTheme::neutral_light(), UiTheme::neutral_dark()] {
+        for invalid in [false, true] {
+            let mut field =
+                focus::field_shown(div().bg(theme.control().background), &theme, true, invalid);
+            let Some(Fill::Color(fill)) = field.style().background.clone() else {
+                panic!("a focused field has a fill");
+            };
+            assert_eq!(
+                fill,
+                theme.opaque(theme.control().background).into(),
+                "{:?}, invalid: {invalid}",
+                theme.mode
+            );
+        }
+    }
+}

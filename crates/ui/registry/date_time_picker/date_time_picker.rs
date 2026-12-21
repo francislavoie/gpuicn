@@ -503,10 +503,6 @@ impl RenderOnce for TimeField {
             .items_center()
             .gap(theme.space(0.5))
             .font_family(theme.fonts.mono.clone())
-            .when_some(
-                focused.then(|| theme.opaque(theme.control().background)),
-                |root, fill| root.bg(fill),
-            )
             .on_key_down(move |event: &KeyDownEvent, _, cx| {
                 let modifiers = event.keystroke.modifiers;
                 if modifiers.control || modifiers.alt || modifiers.platform {
