@@ -88,6 +88,12 @@ then opens a draft pin PR with the registry checksum and documentation
 updated. An existing branch must match exactly. A conflicting fix is
 left intact for review. This path cannot authorize a Matty release.
 
+A GPUI Kit minor bump can't pass against Matty master, which still pins
+the old Kit. Push a Matty branch that pins the new Kit and patches, with
+the old gpuicn release left in its lock, and merge a gpuicn commit whose
+message ends with `Matty-Base: <that commit>`. Release then tests the
+candidate against that commit (gpuicn 0.16.0, GPUI Kit 1.1.0).
+
 The canary and release checks run Matty’s GPUI preparation script when present in the selected Matty checkout. The library itself continues to use stock GPUI.
 
 If GitHub cannot assign a hosted release app builder, Recover release runner
