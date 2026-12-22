@@ -63,3 +63,18 @@ pub(crate) fn sizes(
                 .aria_label("Members"),
         )
 }
+
+/// Names on hover
+///
+/// With `face_tooltips` each face shows its own name, and the count lists the rest.
+pub(crate) fn names_on_hover(
+    _view: &Showcase,
+    _window: &mut Window,
+    _cx: &mut Context<Showcase>,
+) -> impl IntoElement {
+    group("names.each", 6)
+        .max(4)
+        .size(AvatarSize::Default)
+        .aria_label("Reviewers")
+        .face_tooltips(true)
+}

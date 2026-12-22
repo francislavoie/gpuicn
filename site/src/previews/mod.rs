@@ -67,7 +67,7 @@ pub(crate) mod prelude {
         tag::{Tag, TagVariant},
         textarea::*,
         title_bar::TitleBar,
-        toast::{Notice, ToastState},
+        toast::{Notice, ToastPlacement, ToastState},
         toggle::{Toggle, ToggleVariant},
         toggle_group::*,
         toolbar::{Toolbar, ToolbarButton},

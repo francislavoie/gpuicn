@@ -45,7 +45,7 @@ examples! {
     attachment: files, upload_states;
     autocomplete: free_text;
     avatar: sizes, status, fallback;
-    avatar_group: overflow, sizes;
+    avatar_group: overflow, sizes, names_on_hover;
     badge: variants, counts, with_icon;
     button: sizes, with_icon, icon_only, tinted, disabled;
     calendar: limits, monday_first;
@@ -99,7 +99,7 @@ examples! {
     tag: status_dots, removable, with_icon;
     textarea: rows, in_a_field;
     title_bar: page_colors, with_actions;
-    toast: with_an_action, timing;
+    toast: with_an_action, timing, positions_and_media;
     toggle: sizes, with_text, outline;
     toggle_group: single, multiple, segmented;
     toolbar: with_icons, vertical;

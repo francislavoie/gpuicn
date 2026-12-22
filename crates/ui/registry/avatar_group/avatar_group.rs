@@ -21,8 +21,9 @@ use super::tooltip::text_tooltip;
 /// A row of overlapping avatars, for "acknowledged by" or "seen by" stacks.
 ///
 /// Add people with `person`; the first `max` show as faces and the rest
-/// collapse into a `+N` chip. Hovering shows every name, and the group is
-/// read as one image named with its label and the names.
+/// collapse into a `+N` chip. Hovering shows every name, or each face its own
+/// with `face_tooltips`, and the group is read as one image named with its
+/// label and the names.
 #[derive(IntoElement)]
 pub struct AvatarGroup {
     id: ElementId,
@@ -31,7 +32,21 @@ pub struct AvatarGroup {
     size: AvatarSize,
     ring_color: Option<Rgba>,
     label: Option<SharedString>,
+    face_tooltips: bool,
     style: StyleRefinement,
+}
+
+/// Names the `+N` chip's tooltip lists before it counts the rest.
+const LISTED: usize = 12;
+
+/// The names behind the chip, one on a line, and `+N` for those past a list
+/// that would outgrow the window.
+fn chip_tooltip(names: &[SharedString]) -> SharedString {
+    let mut lines: Vec<SharedString> = names.iter().take(LISTED).cloned().collect();
+    if names.len() > LISTED {
+        lines.push(format!("+{}", names.len() - LISTED).into());
+    }
+    lines.join("\n").into()
 }
 
 impl AvatarGroup {
@@ -44,6 +59,7 @@ impl AvatarGroup {
             size: AvatarSize::Sm,
             ring_color: None,
             label: None,
+            face_tooltips: false,
             style: StyleRefinement::default(),
         }
     }
@@ -79,6 +95,14 @@ impl AvatarGroup {
         self.label = Some(label.into());
         self
     }
+
+    /// Shows the name of the face under the pointer, and on the `+N` chip the
+    /// names it stands for, instead of one tooltip with every name. A long
+    /// list behind the chip ends in a count. What is read stays the same.
+    pub fn face_tooltips(mut self, face_tooltips: bool) -> Self {
+        self.face_tooltips = face_tooltips;
+        self
+    }
 }
 
 /// "Ana", "Ana and Ben", "Ana, Ben and Cy".
@@ -108,7 +132,7 @@ impl RenderOnce for AvatarGroup {
         let colors = theme.colors;
         let ring = self.ring_color.unwrap_or(colors.background);
         let names: Vec<SharedString> = self.people.iter().map(|(name, _)| name.clone()).collect();
-        let listed = locale::text(cx, UiText::Names(names)).to_string();
+        let listed = locale::text(cx, UiText::Names(names.clone())).to_string();
         let label: SharedString = match &self.label {
             Some(label) if !listed.is_empty() => format!("{label} {listed}").into(),
             Some(label) => label.clone(),
@@ -132,7 +156,8 @@ impl RenderOnce for AvatarGroup {
         let face = theme.space(side / 4.);
         let ring_width = theme.space(0.5);
         let overlap = face / 3.;
-        let framed = |index: usize, content: gpui_kit::AnyElement| {
+        let own_tooltips = self.face_tooltips;
+        let framed = |index: usize, tooltip: SharedString, content: gpui_kit::AnyElement| {
             div()
                 .flex_shrink_0()
                 .rounded_full()
@@ -146,16 +171,22 @@ impl RenderOnce for AvatarGroup {
                     }
                 })
                 .child(content)
+                .when(own_tooltips && !tooltip.is_empty(), |frame| {
+                    frame.anchored_tooltip(move |_, cx| text_tooltip(tooltip.clone(), cx))
+                })
         };
-        let faces = self
-            .people
-            .into_iter()
-            .take(shown)
-            .enumerate()
-            .map(|(index, (_, avatar))| framed(index, avatar.size(self.size).into_any_element()));
+        let faces =
+            self.people
+                .into_iter()
+                .take(shown)
+                .enumerate()
+                .map(|(index, (name, avatar))| {
+                    framed(index, name, avatar.size(self.size).into_any_element())
+                });
         let chip = (hidden > 0).then(|| {
             framed(
                 shown,
+                chip_tooltip(&names[shown..]),
                 div()
                     .size(face)
                     .rounded_full()
@@ -186,7 +217,7 @@ impl RenderOnce for AvatarGroup {
             .items_center()
             .children(faces)
             .children(chip)
-            .when(!tooltip.is_empty(), |root| {
+            .when(!own_tooltips && !tooltip.is_empty(), |root| {
                 root.anchored_tooltip(move |_, cx| text_tooltip(tooltip.clone().into(), cx))
             });
         apply_style(root, &self.style)
@@ -242,5 +273,61 @@ mod tests {
         let names: Vec<SharedString> = vec!["Ana".into(), "Ben".into()];
         assert_eq!(list_names(&names), "Ana and Ben");
         assert_eq!(list_names(&names[..1]), "Ana");
+    }
+
+    #[test]
+    fn the_chip_lists_who_it_stands_for() {
+        let names: Vec<SharedString> = (1..=20).map(|at| format!("P{at}").into()).collect();
+        assert_eq!(chip_tooltip(&names[..2]), "P1\nP2");
+        assert_eq!(chip_tooltip(&names).lines().count(), LISTED + 1);
+        assert!(chip_tooltip(&names).ends_with("P12\n+8"));
+    }
+
+    struct Faces;
+    impl Render for Faces {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let names = ["Ana", "Ben", "Cy", "Dee", "Eve", "Fay"];
+            let group = names
+                .into_iter()
+                .fold(AvatarGroup::new("acks"), |group, name| {
+                    group.person(name, Avatar::new(name).fallback(&name[..1]))
+                });
+            div()
+                .pt(gpui_kit::px(200.))
+                .pl(gpui_kit::px(200.))
+                .child(group.aria_label("Acknowledged by").face_tooltips(true))
+        }
+    }
+
+    /// The tooltip after resting at `x`, in 24px faces 18px apart that start
+    /// at 200px: its left edge and width.
+    fn tooltip_at(x: f32, cx: &mut VisualTestContext) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+        let at = gpui_kit::point(gpui_kit::px(x), gpui_kit::px(214.));
+        cx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("tooltip-label").expect("a tooltip")
+    }
+
+    #[gpui_kit::test]
+    fn each_face_and_the_chip_have_their_own_tooltip(cx: &mut TestAppContext) {
+        cx.update(super::super::theme::init);
+        let window = cx.add_window(|_, _| Faces);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            // What is read is the whole group, as without.
+            window.find_by_label("Acknowledged by Ana, Ben, Cy, Dee, Eve and Fay");
+        });
+        let ana = tooltip_at(206., &mut cx);
+        let ben = tooltip_at(228., &mut cx);
+        let chip = cx.debug_bounds("avatar-group-overflow").unwrap();
+        let rest = tooltip_at(f32::from(chip.center().x), &mut cx);
+        assert!(ben.center().x > ana.center().x, "it follows the face");
+        assert_eq!(ana.size.height, ben.size.height);
+        // Dee, Eve and Fay, on a line each.
+        assert_eq!(rest.size.height, ana.size.height * 3.);
     }
 }

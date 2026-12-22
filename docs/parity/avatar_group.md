@@ -11,5 +11,9 @@ people (four by default) the rest collapse into a muted `+N` chip in the
 last slot, so the row never grows past `max` items.
 
 The group is one Image named with `aria_label`'s words and every name
-("Acknowledged by Ana, Ben and Cy"), and a hover tooltip lists the names.
+("Acknowledged by Ana, Ben and Cy"), and a hover tooltip lists the names. With
+`face_tooltips(true)` each face shows its own name instead, and the chip the
+names it stands for, one on a line and counted after twelve. The group takes no
+keyboard focus; an app that opens the list of people from it puts it in a
+button.
 The application owns who is in it and what clicking it does.
