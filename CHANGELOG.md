@@ -6,6 +6,10 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+### Fixed
+
+- Message List: a click on the jump pill no longer also clicks the message under it, such as a picture that opened.
+
 ## 0.16.2
 
 ### Added

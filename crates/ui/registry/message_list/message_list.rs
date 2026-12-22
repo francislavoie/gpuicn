@@ -1068,29 +1068,35 @@ impl RenderOnce for MessageList {
                         .flex()
                         .justify_center()
                         .child(
-                            Button::new((self.id, "jump-to-latest"))
-                                .variant(if self.unseen > 0 {
-                                    ButtonVariant::Default
-                                } else {
-                                    ButtonVariant::Secondary
-                                })
-                                .size(ButtonSize::Sm)
-                                .rounded_full()
-                                .shadow(theme.shadows.md.to_vec())
-                                .on_click(move |_, window, cx| match &on_jump {
-                                    Some(handler) => handler(window, cx),
-                                    None => state.update(cx, |state, cx| state.scroll_to_end(cx)),
-                                })
-                                .child(
-                                    lucide(LucideIcon::ArrowDown)
-                                        .size(theme.space(3.5))
-                                        .text_color(if self.unseen > 0 {
-                                            theme.colors.primary_foreground
-                                        } else {
-                                            theme.colors.secondary_foreground
-                                        }),
-                                )
-                                .label(label),
+                            // The rows under the pill must not take its
+                            // clicks too; the wheel still scrolls them.
+                            div().block_mouse_except_scroll().child(
+                                Button::new((self.id, "jump-to-latest"))
+                                    .variant(if self.unseen > 0 {
+                                        ButtonVariant::Default
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    })
+                                    .size(ButtonSize::Sm)
+                                    .rounded_full()
+                                    .shadow(theme.shadows.md.to_vec())
+                                    .on_click(move |_, window, cx| match &on_jump {
+                                        Some(handler) => handler(window, cx),
+                                        None => {
+                                            state.update(cx, |state, cx| state.scroll_to_end(cx))
+                                        }
+                                    })
+                                    .child(
+                                        lucide(LucideIcon::ArrowDown)
+                                            .size(theme.space(3.5))
+                                            .text_color(if self.unseen > 0 {
+                                                theme.colors.primary_foreground
+                                            } else {
+                                                theme.colors.secondary_foreground
+                                            }),
+                                    )
+                                    .label(label),
+                            ),
                         ),
                 )
             });
@@ -1172,6 +1178,7 @@ impl gpui_kit::Element for PaintWhen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::StatefulInteractiveElement as _;
     use gpui_kit::{AppContext as _, Context, Render, TestAppContext};
 
     const ROWS: usize = 400;
@@ -1670,13 +1677,20 @@ mod tests {
     struct Detached {
         state: Entity<MessageListState>,
         jumps: Rc<RefCell<usize>>,
+        row_clicks: Rc<RefCell<usize>>,
     }
     impl Render for Detached {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let jumps = self.jumps.clone();
+            let row_clicks = self.row_clicks.clone();
             div().w(px(600.)).h(px(400.)).child(
-                MessageList::new("detached", &self.state, |index, _, _| {
-                    div().h(px(ROW_HEIGHT)).child(format!("Row {index}"))
+                MessageList::new("detached", &self.state, move |index, _, _| {
+                    let row_clicks = row_clicks.clone();
+                    div()
+                        .id(("row", index))
+                        .h(px(ROW_HEIGHT))
+                        .on_click(move |_, _, _| *row_clicks.borrow_mut() += 1)
+                        .child(format!("Row {index}"))
                 })
                 .show_jump(true)
                 .on_jump(move |_, _| *jumps.borrow_mut() += 1),
@@ -1685,15 +1699,18 @@ mod tests {
     }
 
     /// With `on_jump`, the pill hands the jump to the application, which may
-    /// need to load the newest page first (karyalabs/gpuicn#97).
+    /// need to load the newest page first (karyalabs/gpuicn#97). The row under
+    /// the pill doesn't get the click as well.
     #[gpui_kit::test]
     fn the_jump_pill_runs_on_jump_instead_of_scrolling(cx: &mut TestAppContext) {
         cx.update(super::super::theme::init);
         let jumps = Rc::new(RefCell::new(0));
-        let count = jumps.clone();
+        let row_clicks = Rc::new(RefCell::new(0));
+        let (count, row_count) = (jumps.clone(), row_clicks.clone());
         let (view, cx) = cx.add_window_view(move |_, cx| Detached {
             state: cx.new(|cx| MessageListState::new(ROWS, cx)),
             jumps: count,
+            row_clicks: row_count,
         });
         draw(cx);
         draw(cx);
@@ -1702,6 +1719,13 @@ mod tests {
         cx.simulate_click(point(px(300.), px(372.)), gpui_kit::Modifiers::default());
         draw(cx);
         assert_eq!(*jumps.borrow(), 1);
+        assert_eq!(*row_clicks.borrow(), 0, "the row under the pill");
+        cx.simulate_click(point(px(100.), px(372.)), gpui_kit::Modifiers::default());
+        assert_eq!(
+            *row_clicks.borrow(),
+            1,
+            "beside the pill, the row is clicked"
+        );
     }
 
     /// A transcript that opens away from its end, as a channel opened at its
