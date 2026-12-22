@@ -13,9 +13,10 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::base::{Align, Button, ElementExt as _, Placement, Positioner};
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    Point, Render, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
+    FontWeight, InteractiveElement as _, IntoElement, KeybindingKeystroke, Keystroke, MouseButton,
+    OperatingSystem, ParentElement as _, Pixels, Point, Render, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _,
 };
 use std::{rc::Rc, time::Duration};
 
@@ -90,10 +91,41 @@ impl MenuItem {
     /// Shows a keyboard shortcut at the far right, written like a key binding
     /// (`"secondary-alt-1"`) and drawn for the running platform (`⌘⌥1` on
     /// macOS, `Ctrl+Alt+1` elsewhere). Text that does not parse is shown as
-    /// written, so a plain hint such as `"Settings"` works too.
+    /// written, so a plain hint such as `"Settings"` works too. A single
+    /// letter is that key alone, in either case; write `"shift-r"` for Shift.
+    ///
+    /// Pressing the keys while the menu is open runs the item. The open
+    /// level comes first, then items inside its closed submenus, except for
+    /// a key that type-ahead uses at the open level. A key the app's keymap
+    /// handles never reaches the menu, so a global shortcut runs once, from
+    /// the keymap.
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
-        self.shortcut = Some(shortcut.into());
+        let shortcut = shortcut.into();
+        // GPUI reads a lone capital as Shift and the letter.
+        self.shortcut = Some(match shortcut.as_bytes() {
+            [letter] if letter.is_ascii_uppercase() => shortcut.to_ascii_lowercase().into(),
+            _ => shortcut,
+        });
         self
+    }
+    /// Whether `pressed` is the shortcut this item shows. The bare keys that
+    /// move through a menu never are.
+    fn has_shortcut(&self, pressed: &Keystroke, os: OperatingSystem) -> bool {
+        let Some(shortcut) = self
+            .shortcut
+            .as_deref()
+            .and_then(|shortcut| Keystroke::parse_with_os(shortcut, os).ok())
+        else {
+            return false;
+        };
+        if !shortcut.modifiers.modified() && NAVIGATION_KEYS.contains(&shortcut.key.as_str()) {
+            return false;
+        }
+        // Some keyboards report the capital with Shift. `should_match` also
+        // takes a typed character, such as "+" from Shift and "=".
+        let mut pressed = pressed.clone();
+        pressed.key.make_ascii_lowercase();
+        pressed.should_match(&KeybindingKeystroke::from_keystroke(shortcut))
     }
     fn rich(&self) -> bool {
         self.icon.is_some() || self.leading.is_some() || self.description.is_some()
@@ -186,6 +218,8 @@ pub struct MenuState {
     query: String,
     typed_at: Option<web_time::Instant>,
     submenu_timer: Option<gpui_kit::Task<()>>,
+    /// Closes the menu when focus leaves it, from when it last opened.
+    focus_moves: Option<[Subscription; 2]>,
     width: Option<Pixels>,
     max_height: Option<Pixels>,
     compact: bool,
@@ -196,6 +230,12 @@ pub struct MenuState {
     reveal: bool,
 }
 
+/// The keys that move through a menu, which no item's shortcut replaces.
+const NAVIGATION_KEYS: [&str; 10] = [
+    "up", "down", "left", "right", "home", "end", "enter", "space", "escape", "tab",
+];
+/// How long a typed label prefix waits for its next key.
+const TYPE_AHEAD_PAUSE: Duration = Duration::from_millis(700);
 /// How long the pointer rests on a submenu row before the submenu opens.
 const SUBMENU_HOVER_DELAY: Duration = Duration::from_millis(200);
 /// The gap kept between a menu panel and the window edge.
@@ -247,6 +287,7 @@ impl MenuState {
             query: String::new(),
             typed_at: None,
             submenu_timer: None,
+            focus_moves: None,
             width: None,
             max_height: None,
             compact: false,
@@ -328,6 +369,11 @@ impl MenuState {
     /// Opens at a pointer position, or at the trigger when the position is
     /// absent. A menu with no entries stays closed, so a context area whose
     /// app has nothing to offer at that spot shows no empty panel.
+    ///
+    /// Either way the menu takes the keyboard with its first enabled item
+    /// highlighted, and Escape returns focus to what had it. So an app opens
+    /// a selected row's menu from the Menu key or Shift+F10 by passing a
+    /// point on that row.
     pub fn open_at(
         &mut self,
         point: Option<Point<Pixels>>,
@@ -353,17 +399,50 @@ impl MenuState {
         self.query.clear();
         self.highlighted = vec![self.items.iter().position(MenuItem::enabled)];
         self.focus.focus(window, cx);
+        let focus = self.focus.clone();
+        // Deferred: a change made while the frame's focus events run would
+        // not draw another frame.
+        self.focus_moves = Some([
+            cx.on_focus_out(&focus, window, |_, _, window, cx| {
+                cx.defer_in(window, Self::focus_left);
+            }),
+            cx.on_focus_in(&focus, window, |_, window, cx| {
+                cx.defer_in(window, Self::focus_returned);
+            }),
+        ]);
         cx.notify();
+    }
+    /// Closes the menu once focus has moved elsewhere, as when a shortcut
+    /// opens a dialog over it. It stays open while its window is inactive,
+    /// and through a press on its own trigger, which toggles it.
+    fn focus_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open
+            && window.is_window_active()
+            && !self.focus.contains_focused(window, cx)
+            && !self.trigger.is_focused(window)
+        {
+            self.close(false, window, cx);
+        }
+    }
+    /// Passes focus on from a closed menu, as when the dialog that closed it
+    /// gives focus back to what had it.
+    fn focus_returned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open && self.focus.is_focused(window) {
+            self.restore_focus(window, cx);
+        }
+    }
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.return_focus
+            .take()
+            .unwrap_or_else(|| self.trigger.clone())
+            .focus(window, cx);
     }
     /// Closes and optionally restores the prior context focus or menu trigger.
     pub fn close(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         self.path.clear();
         if restore {
-            self.return_focus
-                .take()
-                .unwrap_or_else(|| self.trigger.clone())
-                .focus(window, cx);
+            self.restore_focus(window, cx);
         }
         cx.notify();
     }
@@ -406,14 +485,67 @@ impl MenuState {
             .flatten()
             .is_some_and(|i| !self.level(self.path.len())[i].children.is_empty())
     }
-    /// The enabled item at `depth` whose shortcut is the bare key `key`.
-    fn accelerator(&self, depth: usize, key: &str) -> Option<usize> {
-        self.level(depth).iter().position(|item| {
-            item.enabled()
-                && item.shortcut.as_deref().is_some_and(|shortcut| {
-                    !shortcut.contains('-') && shortcut.eq_ignore_ascii_case(key)
+    /// The enabled item at `depth` that shows the pressed keys.
+    fn accelerator(&self, depth: usize, pressed: &Keystroke, os: OperatingSystem) -> Option<usize> {
+        self.level(depth)
+            .iter()
+            .position(|item| item.enabled() && item.has_shortcut(pressed, os))
+    }
+    /// The path below `items` to the action that shows the pressed keys
+    /// inside their enabled submenus, each level before those below it.
+    fn nested_accelerator(
+        items: &[MenuItem],
+        pressed: &Keystroke,
+        os: OperatingSystem,
+    ) -> Option<Vec<usize>> {
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.enabled())
+            .find_map(|(index, item)| {
+                let children = item.children.as_slice();
+                let mut path = children
+                    .iter()
+                    .position(|child| {
+                        child.enabled()
+                            && child.children.is_empty()
+                            && child.has_shortcut(pressed, os)
+                    })
+                    .map(|child| vec![child])
+                    .or_else(|| Self::nested_accelerator(children, pressed, os))?;
+                path.insert(0, index);
+                Some(path)
+            })
+    }
+    /// The label prefix typed so far, until a pause ends it.
+    fn typed(&self) -> &str {
+        match self.typed_at {
+            Some(time) if web_time::Instant::now().duration_since(time) <= TYPE_AHEAD_PAUSE => {
+                &self.query
+            }
+            _ => "",
+        }
+    }
+    /// The first enabled item at `depth` whose label starts with `prefix`.
+    fn labelled(&self, depth: usize, prefix: &str) -> Option<usize> {
+        let prefix = prefix.to_lowercase();
+        self.level(depth)
+            .iter()
+            .position(|item| item.enabled() && item.label.to_lowercase().starts_with(&prefix))
+    }
+    /// Whether type-ahead at `depth` uses `key`: a label starts with the
+    /// first letter typed, so a slip later in a word runs nothing.
+    fn types_ahead(&self, depth: usize, key: &str) -> bool {
+        key.chars().count() == 1
+            && self
+                .typed()
+                .chars()
+                .chain(key.chars())
+                .next()
+                .is_some_and(|first| {
+                    self.labelled(depth, first.encode_utf8(&mut [0; 4]))
+                        .is_some()
                 })
-        })
     }
     fn level(&self, depth: usize) -> &[MenuItem] {
         let mut items = self.items.as_slice();
@@ -537,18 +669,18 @@ impl MenuState {
         // right-to-left layouts.
         let direction = UiTheme::read(cx).direction;
         let key = direction.logical_key(event.keystroke.key.as_str());
+        let modified = event.keystroke.modifiers.modified();
+        let os = cx.platform_info().os;
         if key == "escape" {
             self.close(true, window, cx);
         } else if key == "tab" {
             self.close(true, window, cx);
             return;
-        } else if event.keystroke.modifiers.modified() {
-            return;
-        } else if key == "left" && depth > 0 {
+        } else if !modified && key == "left" && depth > 0 {
             self.path.pop();
             self.highlighted.pop();
             cx.notify();
-        } else if matches!(key, "enter" | "space" | "right") {
+        } else if !modified && matches!(key, "enter" | "space" | "right") {
             if let Some(index) = self.highlighted[depth]
                 && (key != "right" || !self.level(depth)[index].children.is_empty())
             {
@@ -560,9 +692,10 @@ impl MenuState {
                     cx,
                 );
             }
-        } else if let Some(index) = self.accelerator(depth, key) {
-            // An item whose shortcut is a bare key, such as "R", runs when
-            // that key is pressed, as native menus do with their hints.
+        } else if let Some(index) = self.accelerator(depth, &event.keystroke, os) {
+            // An item runs when the keys it shows are pressed, as native
+            // menus do with their hints. Keys bound in the app's keymap run
+            // there and never get here, so nothing runs twice.
             self.activate(
                 depth,
                 index,
@@ -570,6 +703,21 @@ impl MenuState {
                 window,
                 cx,
             );
+        } else if let Some(mut path) = (modified || !self.types_ahead(depth, key))
+            .then(|| Self::nested_accelerator(self.level(depth), &event.keystroke, os))
+            .flatten()
+            && let Some(index) = path.pop()
+        {
+            self.path.extend(path);
+            self.activate(
+                self.path.len(),
+                index,
+                &ClickEvent::Keyboard(Default::default()),
+                window,
+                cx,
+            );
+        } else if modified {
+            return;
         } else {
             let items = self.level(depth);
             let enabled: Vec<_> = items
@@ -590,22 +738,10 @@ impl MenuState {
                 "home" => enabled.first().copied(),
                 "end" => enabled.last().copied(),
                 _ if key.chars().count() == 1 => {
-                    let now = web_time::Instant::now();
-                    if self
-                        .typed_at
-                        .is_none_or(|time| now.duration_since(time) > Duration::from_millis(700))
-                    {
-                        self.query.clear();
-                    }
-                    self.typed_at = Some(now);
-                    self.query.push_str(key);
-                    let query = self.query.to_lowercase();
-                    enabled.into_iter().find(|&i| {
-                        self.level(depth)[i]
-                            .label
-                            .to_lowercase()
-                            .starts_with(&query)
-                    })
+                    let query = format!("{}{key}", self.typed());
+                    self.typed_at = Some(web_time::Instant::now());
+                    self.query = query;
+                    self.labelled(depth, &self.query)
                 }
                 _ => return,
             };

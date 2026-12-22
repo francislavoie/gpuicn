@@ -11,6 +11,11 @@ to the roomier side), and a context menu or submenu uses the window height,
 keeping 8px from the edges. Resting the pointer on a submenu row for 200ms
 opens the submenu; moving to a sibling row closes it.
 
+Pressing the keys an item shows runs it: first at the open level, then inside
+its closed submenus. Navigation keys and letters that type-ahead uses at the open
+level keep their meaning, and a key the app's keymap handles never reaches the
+menu. An open menu closes when focus moves elsewhere in its window.
+
 The Rust source and Usage example define the supported API. Browser DOM/CSS behavior,
 exact exit animations and cross-platform screen-reader parity are not implied by
 the native component.
