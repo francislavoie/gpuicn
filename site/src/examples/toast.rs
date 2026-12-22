@@ -78,3 +78,60 @@ pub(crate) fn timing(
         )
         .child(toasts)
 }
+
+/// Positions and media
+///
+/// One notice can show at another position than the rest, led by an avatar or an icon.
+pub(crate) fn positions_and_media(
+    _view: &Showcase,
+    window: &mut Window,
+    cx: &mut Context<Showcase>,
+) -> impl IntoElement {
+    let toasts = window.use_keyed_state("positions.toasts", cx, |_, cx| ToastState::new(cx));
+    let invite = toasts.clone();
+    let saved = toasts.clone();
+    div()
+        .flex()
+        .gap(px(8.))
+        .child(
+            Button::new("positions.top")
+                .variant(ButtonVariant::Outline)
+                .label("At the top")
+                .on_click(move |_, _, cx| {
+                    invite.update(cx, |toasts, cx| {
+                        toasts.push(
+                            "invite",
+                            Notice::new("Ada Lovelace invites you to edit")
+                                .description("Engine notes")
+                                .placement(ToastPlacement::TopCenter)
+                                .media(|_, _| Avatar::new("invite.ada").initials("Ada Lovelace"))
+                                .persistent()
+                                .action("Accept", |_, _| {})
+                                .cancel("Ignore"),
+                            cx,
+                        )
+                    })
+                }),
+        )
+        .child(
+            Button::new("positions.corner")
+                .variant(ButtonVariant::Outline)
+                .label("In the corner")
+                .on_click(move |_, _, cx| {
+                    saved.update(cx, |toasts, cx| {
+                        toasts.push(
+                            "saved",
+                            Notice::new("Changes saved")
+                                .description("Your settings are up to date.")
+                                .media(|_, cx| {
+                                    lucide(LucideIcon::CircleCheck)
+                                        .size(px(20.))
+                                        .text_color(UiTheme::read(cx).colors.muted_foreground)
+                                }),
+                            cx,
+                        )
+                    })
+                }),
+        )
+        .child(toasts)
+}

@@ -6,6 +6,12 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+### Added
+
+- Toast: `Notice::placement(placement)` shows one notification at another corner or edge than the rest, such as one that needs an answer at the top. Each position is a stack of its own, so hovering one pauses only its timeouts, and positions that would overlap in a narrow window follow one another. `ToastState::set_placement_inset(placement, horizontal, vertical, cx)` sets one position's distance from the window's edges, such as to stay below a title bar.
+- Toast: `Notice::media(...)` leads a notification with an element, such as an avatar or an icon.
+- Avatar Group: `face_tooltips(true)` shows each face's own name on hover, and on the `+N` chip the names it stands for, instead of one tooltip with every name.
+
 ### Fixed
 
 - Message List: a click on the jump pill no longer also clicks the message under it, such as a picture that opened.

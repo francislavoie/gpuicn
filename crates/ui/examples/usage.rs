@@ -550,14 +550,36 @@ mod tabs {
 }
 
 mod toast {
+    use crate::ui::avatar::Avatar;
     use crate::ui::button::Button;
     use crate::ui::toast::*;
     use gpui_kit::{App, IntoElement, ParentElement, Window};
 
+    // One notification at the top, led by an avatar, while the rest keep
+    // their corner.
+    fn invite(toasts: &mut ToastState, cx: &mut gpui_kit::Context<ToastState>) {
+        toasts.push(
+            "invite",
+            Notice::new("Ana invites you to edit")
+                .placement(ToastPlacement::TopCenter)
+                .media(|_, _| Avatar::new("invite.ana").initials("Ana"))
+                .persistent()
+                .action("Accept", |_, _| println!("accepted"))
+                .cancel("Ignore"),
+            cx,
+        )
+    }
+
     fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state("notifications", cx, |_, cx| ToastState::new(cx));
         let notify = state.clone();
+        let ask = state.clone();
         gpui_kit::div()
+            .child(
+                Button::new("invite")
+                    .label("Invite")
+                    .on_click(move |_, _, cx| ask.update(cx, invite)),
+            )
             .child(Button::new("save").label("Save").on_click(move |_, _, cx| {
                 notify.update(cx, |state, cx| {
                     state.push(
@@ -1266,7 +1288,9 @@ mod avatar_group {
         ["Ana", "Ben", "Cy", "Dee", "Eve"].into_iter().fold(
             AvatarGroup::new("post-1.acks")
                 .aria_label("Acknowledged by")
-                .max(4),
+                .max(4)
+                // Each face its own name on hover, and +N the rest.
+                .face_tooltips(true),
             |group, name| group.person(name, Avatar::new(name).fallback(&name[..1])),
         )
     }
