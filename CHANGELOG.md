@@ -6,6 +6,8 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
+## 0.16.3
+
 ### Added
 
 - Toast: `Notice::placement(placement)` shows one notification at another corner or edge than the rest, such as one that needs an answer at the top. Each position is a stack of its own, so hovering one pauses only its timeouts, and positions that would overlap in a narrow window follow one another. `ToastState::set_placement_inset(placement, horizontal, vertical, cx)` sets one position's distance from the window's edges, such as to stay below a title bar.
