@@ -1,0 +1,266 @@
+---
+import { u } from "@/lib/base"
+import Preview from "./Preview.astro"
+import Code from "./Code.astro"
+import { categories, componentHref, findComponent } from "../lib/catalog"
+
+/**
+ * The whole catalog on one screen: pick a kind, pick a component, and it runs
+ * beside its install command. Without JavaScript every kind is listed and
+ * each name links to the component's page.
+ */
+interface Props {
+  /** The component shown first. */
+  first: string
+}
+const { first } = Astro.props
+const shown = findComponent(first)
+if (!shown) throw new Error(`Explorer: no component called ${first}`)
+const height = 520
+---
+
+<div class="explorer" data-explorer data-stage-clear>
+  <div class="kinds" role="group" aria-label="Kind of component" data-explorer-kinds hidden>
+    {
+      categories.map((category) => (
+        <button class="kinds__kind" type="button" aria-pressed={category.id === shown.category ? "true" : "false"} data-kind={category.id}>
+          {category.title}
+          <span class="kinds__count">{category.components.length}</span>
+        </button>
+      ))
+    }
+  </div>
+
+  {
+    categories.map((category) => (
+      <div class="names" data-explorer-names={category.id} data-first={category.id === shown.category ? "" : undefined}>
+        <h3 class="names__title">{category.title}</h3>
+        {category.components.map((component) => (
+          <a
+            class="names__name"
+            href={componentHref(component.slug)}
+            data-explorer-pick={component.slug}
+            data-name={component.name}
+            data-description={component.description}
+          >
+            {component.name}
+          </a>
+        ))}
+      </div>
+    ))
+  }
+
+  <div class="pane">
+    <div class="pane__about">
+      <h3 class="pane__name" data-explorer-name>{shown.name}</h3>
+      <p class="pane__text" data-explorer-text>{shown.description}</p>
+      <div class="pane__add" data-explorer-add>
+        <Code code={`gpuicn add ${shown.slug}`} lang="bash" />
+      </div>
+      <a class="pane__docs" href={componentHref(shown.slug)} data-explorer-docs>Usage, API and platform notes</a>
+      <p class="sr-only" role="status" data-explorer-status></p>
+    </div>
+    <Preview slug={shown.slug} name={shown.name} height={height} />
+  </div>
+</div>
+<p class="explorer__more"><a href={u("/components/")}>See every component on one page</a></p>
+
+<script>
+  const explorer = document.querySelector<HTMLElement>("[data-explorer]")
+  if (explorer) {
+    const find = <T extends HTMLElement>(selector: string) => explorer.querySelector<T>(selector)!
+    const kinds = find("[data-explorer-kinds]")
+    const kindButtons = [...kinds.querySelectorAll<HTMLButtonElement>("[data-kind]")]
+    const lists = [...explorer.querySelectorAll<HTMLElement>("[data-explorer-names]")]
+    const picks = [...explorer.querySelectorAll<HTMLAnchorElement>("[data-explorer-pick]")]
+    const preview = find(".gpu")
+    const command = find("[data-explorer-add] code")
+
+    const press = (slug: string | undefined) => {
+      for (const pick of picks) pick.setAttribute("aria-pressed", String(pick.dataset.explorerPick === slug))
+    }
+    const show = (pick: HTMLAnchorElement) => {
+      const { explorerPick: slug = "", name = "", description = "" } = pick.dataset
+      if (preview.dataset.demo === slug) return
+      press(slug)
+      find("[data-explorer-name]").textContent = name
+      find("[data-explorer-text]").textContent = description
+      find<HTMLAnchorElement>("[data-explorer-docs]").href = pick.href
+      // The command keeps its highlighting: only the last word changes.
+      const words = [...command.querySelectorAll<HTMLElement>("span")].filter((span) => !span.childElementCount)
+      const last = words.at(-1)
+      if (last && words.length > 1) last.textContent = last.textContent!.replace(/\S+$/, slug)
+      else command.textContent = `gpuicn add ${slug}`
+      find("[data-explorer-status]").textContent = `Showing ${name}`
+      preview.dataset.demo = slug
+      preview.dataset.name = name
+      preview.dispatchEvent(new CustomEvent("gpuicn:preview", { detail: "remount", bubbles: true }))
+    }
+    const open = (kind: string | undefined) => {
+      for (const button of kindButtons) button.setAttribute("aria-pressed", String(button.dataset.kind === kind))
+      for (const list of lists) list.hidden = list.dataset.explorerNames !== kind
+    }
+
+    explorer.dataset.ready = ""
+    kinds.hidden = false
+    for (const pick of picks) {
+      // With a preview beside them, the links act as buttons. A modified
+      // click still opens the component's page in a new tab.
+      pick.setAttribute("role", "button")
+      pick.addEventListener("click", (event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        show(pick)
+      })
+      pick.addEventListener("keydown", (event) => {
+        if (event.key !== " ") return
+        event.preventDefault()
+        show(pick)
+      })
+    }
+    for (const button of kindButtons) {
+      button.addEventListener("click", () => {
+        if (button.getAttribute("aria-pressed") === "true") return
+        open(button.dataset.kind)
+        const list = lists.find((list) => list.dataset.explorerNames === button.dataset.kind)
+        const pick = list?.querySelector<HTMLAnchorElement>("[data-explorer-pick]")
+        if (pick) show(pick)
+      })
+    }
+    open(kindButtons.find((button) => button.getAttribute("aria-pressed") === "true")?.dataset.kind)
+    press(preview.dataset.demo)
+  }
+</script>
+
+<style>
+  .kinds:not([hidden]) {
+    display: flex;
+    gap: 0.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-bottom: 1rem;
+    border-bottom: 1px solid var(--rule-2);
+  }
+  .kinds__kind {
+    flex: none;
+    padding: 0.6rem 0.9rem;
+    color: var(--ink-2);
+    font-size: 0.94rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .kinds__kind:first-child {
+    padding-left: 0;
+  }
+  .kinds__kind:focus-visible {
+    outline-offset: -3px;
+  }
+  .kinds__kind:hover {
+    color: var(--ink);
+  }
+  .kinds__kind[aria-pressed="true"] {
+    color: var(--ink);
+    box-shadow: inset 0 -3px var(--field);
+  }
+  .kinds__count {
+    margin-left: 0.25rem;
+    font-weight: 400;
+    font-size: 0.82rem;
+    color: var(--ink-3);
+  }
+  .names {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 1.25rem;
+  }
+  .names[hidden],
+  [data-ready] .names__title {
+    display: none;
+  }
+  .names__title {
+    width: 100%;
+    font-weight: 600;
+    font-size: 1rem;
+  }
+  .names__name {
+    padding: 0.35rem 0.8rem;
+    border: 1px solid var(--rule-2);
+    border-radius: 999px;
+    font-size: 0.9rem;
+    color: var(--ink);
+  }
+  .names__name:hover {
+    border-color: var(--ink-3);
+    background: var(--paper-2);
+  }
+  .names__name[aria-pressed="true"] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--paper);
+  }
+  .pane {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border: 1px solid var(--rule-2);
+    border-radius: calc(var(--radius) * 1.4);
+    overflow: hidden;
+  }
+  .explorer:not([data-ready]) .pane {
+    display: none;
+  }
+  .pane__about {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding: 1.5rem;
+    background: var(--code);
+    border-bottom: 1px solid var(--rule);
+  }
+  .pane__name {
+    font-weight: 600;
+    font-size: 1.7rem;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+  }
+  .pane__text {
+    color: var(--ink-2);
+    font-size: 0.98rem;
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+  .pane__add {
+    width: 100%;
+  }
+  .pane__add :global(.code) {
+    background: var(--paper);
+    --code: var(--paper);
+  }
+  .pane__add :global(.code__copy) {
+    top: 0.7rem;
+  }
+  .pane__docs,
+  .explorer__more a {
+    font-size: 0.92rem;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    text-decoration-color: var(--rule-2);
+  }
+  .pane__docs:hover,
+  .explorer__more a:hover {
+    text-decoration-color: currentColor;
+  }
+  .explorer__more {
+    margin-top: 1rem;
+  }
+  @media (min-width: 60rem) {
+    .pane {
+      grid-template-columns: 19rem minmax(0, 1fr);
+    }
+    .pane__about {
+      border-bottom: 0;
+      border-right: 1px solid var(--rule);
+    }
+  }
+</style>

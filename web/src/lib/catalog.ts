@@ -49,6 +49,19 @@ export function addedLabel(component: CatalogComponent) {
  */
 export const components: CatalogComponent[] = catalog.components
 
+const newestFirst = (a: CatalogComponent, b: CatalogComponent) => {
+  if (a.added === b.added) return 0
+  if (a.added === "next") return -1
+  if (b.added === "next") return 1
+  return b.added.localeCompare(a.added, "en", { numeric: true })
+}
+
+/**
+ * The components added last, newest first. Unlike `isNew`, this never runs
+ * dry when a few releases go by without a new component.
+ */
+export const recentComponents = (count: number) => [...components].sort(newestFirst).slice(0, count)
+
 /** The groups of the catalog, in display order, each with its components. */
 export const categories = catalog.categories.map((category) => ({
   ...category,

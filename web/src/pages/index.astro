@@ -4,189 +4,404 @@ import Base from "../layouts/Base.astro"
 import Preview from "../components/Preview.astro"
 import Code from "../components/Code.astro"
 import ComponentCard from "../components/ComponentCard.astro"
+import Explorer from "../components/Explorer.astro"
+import Family from "../components/Family.astro"
 import ThemeControls from "../components/ThemeControls.astro"
 import MattyShowcase from "../components/MattyShowcase.astro"
-import { categories, components, isNew } from "../lib/catalog"
+import { components, recentComponents } from "../lib/catalog"
 import { componentDocs, icons } from "../lib/docs"
 import { release } from "../lib/release"
+import Solid from "../components/Solid.astro"
 
 const button = componentDocs("button")
 const buttonLines = button.source.split("\n").length
-const newest = components.filter(isNew)
+const version = release.slice(1)
 ---
 
-<Base>
+<Base home>
   <div class="home">
     <section class="hero">
-      <a class="hero__pill" href={u("/changelog/")}>
-        <span class="badge badge--new">{release}</span>
-        {newest.length} new components
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
-      </a>
-      <h1 class="hero__title">Components for GPUI, installed as source.</h1>
-      <p class="lede hero__lede">
-        {components.length} native components for GPUI, the Rust framework behind Zed, in the shadcn/ui
-        design. Copy the ones you need into your app and edit them there.
-      </p>
-      <div class="hero__cta">
-        <a class="btn btn--primary btn--lg" href={u("/installation/")}>Get started</a>
-        <a class="btn btn--lg" href={u("/app/")}>Open the gallery app</a>
-        <a class="btn btn--ghost btn--lg" href={u("/components/")}>Browse components</a>
+      <div class="wrap hero__copy">
+        <p class="hero__eyebrow" data-stage-clear>{version} is out · <a href={u("/changelog/")}>What’s new</a></p>
+        <h1 class="hero__title" data-stage-clear>Native components you own.</h1>
+        <p class="hero__lede" data-stage-clear>
+          {components.length} components for GPUI, the Rust framework behind Zed, in the shadcn/ui design.
+          The CLI copies the source into your app, and you edit it there.
+        </p>
+        <div class="hero__cta" data-stage-clear>
+          <a class="hero__btn hero__btn--primary" href={u("/installation/")}>Build your first window</a>
+          <a class="hero__btn" href={u("/app/")}>Open the gallery app</a>
+        </div>
+        <div class="hero__install" data-stage-clear>
+          <Code code="cargo install gpuicn-cli" lang="bash" />
+        </div>
+        <!-- The switch and its reading belong to the 3D blocks; scripts/stage.ts shows them when those run. -->
+        <div class="motion" data-stage-clear>
+          <button type="button" data-motion aria-pressed="true" hidden><i aria-hidden="true"></i><span>Motion on</span></button>
+          <p data-meter aria-hidden="true" hidden></p>
+        </div>
+      </div>
+      <Solid art="gpuicn" class="hero__solid" tilt="-12 -26 3" flight="#f4efe6,#111114,#c95f2b,#f4efe6" />
+      <div class="wrap">
+        <div class="held">
+        <div
+          class="stage"
+          role="group"
+          aria-label="Live components"
+          data-stage="flat"
+          data-stage-sticky
+          data-stage-flight="#f4efe6,#111114,#c95f2b,#f4efe6"
+        >
+          <div class="stage__bar">
+            <p class="stage__live">
+              <span class="stage__dot" aria-hidden="true"></span>
+              Live, drawn by GPUI in your browser. Click around, then change the theme.
+            </p>
+            <ThemeControls inline />
+          </div>
+          <div class="stage__board" data-stage-box>
+            <!-- What the blocks assemble while the live board starts. -->
+            <img class="stage__still" alt="" aria-hidden="true" data-still />
+            <Preview slug="board" name="component board" height={600} />
+          </div>
+        </div>
+        </div>
       </div>
     </section>
 
-    <MattyShowcase />
-
-    <section class="stage" aria-label="Live components">
-      <div class="stage__bar">
-        <p class="stage__live">
-          <span class="stage__dot" aria-hidden="true"></span>
-          Live. Real components, drawn by GPUI in your browser. Try them, then restyle them.
-        </p>
-        <ThemeControls inline />
-      </div>
-      <Preview slug="board" name="component board" height={600} />
-    </section>
-
-    <section class="steps">
-      <article class="step">
-        <p class="step__num">1</p>
-        <h2 class="h3">Add a component</h2>
-        <p class="small">
-          The CLI writes <code>src/ui/button.rs</code> ({buttonLines} lines) and the shared theme into
-          your app, and keeps <code>src/ui/mod.rs</code> in step.
-        </p>
-        <Code code="gpuicn add button" lang="bash" />
-      </article>
-      <article class="step">
-        <p class="step__num">2</p>
-        <h2 class="h3">Use it like your own code</h2>
-        <p class="small">
-          Because it is. Rename a variant or delete half the file; the compiler checks the result like
-          anything else you wrote.
-        </p>
-        <Code code={`Button::new("save")\n    .label("Save changes")\n    .on_click(|_, _, cx| save(cx))`} />
-      </article>
-      <article class="step">
-        <p class="step__num">3</p>
-        <h2 class="h3">Make it yours</h2>
-        <p class="small">
-          One theme struct feeds every component. Start from a shadcn base color, or import theme CSS
-          from the shadcn picker or tweakcn.
-        </p>
-        <Code code="gpuicn theme set --base-color zinc" lang="bash" />
-      </article>
-    </section>
-
-    <section class="block">
+    <section class="ch paper" aria-labelledby="pick">
+      <div class="wrap">
       <header class="block__head">
-        <h2 class="h2">{components.length} components, by kind</h2>
-        <a class="block__more" href={u("/components/")}>See them all</a>
+        <h2 class="block__title" id="pick" data-stage-clear>Pick one and try it</h2>
+        <p class="block__lede" data-stage-clear>
+          All {components.length} run right here. When one fits, its command adds it to your app.
+        </p>
       </header>
-      <div class="kinds">
-        {
-          categories.map((category) => (
-            <a class="kind" href={u(`/components/#${category.id}`)}>
-              <span class="kind__title">
-                {category.title}
-                <span class="kind__count">{category.components.length}</span>
-              </span>
-              <span class="kind__names">{category.components.map((component) => component.name).join(", ")}</span>
-            </a>
-          ))
-        }
+      <div data-stage-clear><Explorer first="commit-graph" /></div>
       </div>
     </section>
 
-    <section class="block">
+    <section class="ch night" aria-labelledby="own">
+      <div class="wrap">
+      <Solid art="code" class="ch__solid" tilt="-14 28 0" accents flight="#e07a45,#3d5afe,#a6db4a,#ff4f7b" />
       <header class="block__head">
-        <h2 class="h2">New</h2>
-        <a class="block__more" href={u("/changelog/")}>Changelog</a>
+        <h2 class="block__title" id="own" data-stage-clear>Then make it yours</h2>
+        <p class="block__lede" data-stage-clear>
+          What you add is ordinary Rust in your repository, so changing it takes a commit, not a
+          feature request.
+        </p>
       </header>
-      <div class="fresh">
-        {newest.slice(0, 8).map((component) => <ComponentCard component={component} />)}
+      <ol class="steps" data-stage-clear>
+        <li class="step">
+          <h3 class="h3">Add a component</h3>
+          <p class="small">
+            The CLI writes <code>src/ui/button.rs</code> ({buttonLines} lines) and the shared theme into
+            your app, and keeps <code>src/ui/mod.rs</code> in step.
+          </p>
+          <Code code="gpuicn add button" lang="bash" />
+        </li>
+        <li class="step">
+          <h3 class="h3">Use it like your own code</h3>
+          <p class="small">
+            Because it is. Rename a variant or delete half the file; the compiler checks the result like
+            anything else you wrote.
+          </p>
+          <Code code={`Button::new("save")\n    .label("Save changes")\n    .on_click(|_, _, cx| save(cx))`} />
+        </li>
+        <li class="step">
+          <h3 class="h3">Set your theme once</h3>
+          <p class="small">
+            One theme struct feeds every component. Start from a shadcn base color, or import theme CSS
+            from the shadcn picker or tweakcn.
+          </p>
+          <Code code="gpuicn theme set --base-color zinc" lang="bash" />
+        </li>
+      </ol>
       </div>
     </section>
 
-    <section class="block start">
-      <div>
-        <h2 class="h2">Start in three commands</h2>
-        <p class="small start__text">
-          With Rust 1.100 or newer, these produce a running window with a button that counts clicks.
-          <a href={u("/installation/")}>Installation</a> covers each step.
-        </p>
-        <p class="small start__text">
-          Also here: {icons.length.toLocaleString("en")} Lucide <a href={u("/icons/")}>icons</a> as Rust
-          names. See how they come together in <a href={u("/showcase/")}>Matty and gpuicn Workspace</a>.
-        </p>
+    <div class="ch blue">
+      <div class="wrap"><MattyShowcase front /></div>
+    </div>
+
+    <div class="ch paper">
+    <section class="wrap" aria-labelledby="recent">
+      <header class="block__head block__head--row">
+        <h2 class="block__title" id="recent" data-stage-clear>Recently added</h2>
+        <a class="block__more" href={u("/changelog/")}>Read the changelog</a>
+      </header>
+      <div class="fresh" data-stage-clear>
+        {recentComponents(8).map((component) => <ComponentCard component={component} />)}
       </div>
-      <Code
-        code={`cargo install gpuicn-cli --version ${release.slice(1)} --locked\ngpuicn new my-app\ncd my-app && cargo run`}
-        lang="bash"
-      />
     </section>
+
+    <section class="wrap block questions" aria-labelledby="questions">
+      <h2 class="block__title" id="questions" data-stage-clear>Before you start</h2>
+      <div class="faq" data-stage-clear>
+        <details>
+          <summary>How do updates work if I own the source?</summary>
+          <p>
+            Nothing changes until you ask. Commit your edits, run <code>gpuicn add button --overwrite</code>
+            with the newer CLI, and review what changed as a Git diff.
+            <a href={u("/installation/#updating")}>See the steps</a>.
+          </p>
+        </details>
+        <details>
+          <summary>Can I use it as a normal crate instead?</summary>
+          <p>
+            Yes. <code>gpuicn new --crate</code> puts the whole catalog behind one Cargo dependency. When
+            you need to change a component, <code>gpuicn eject button</code> turns that one back into source.
+          </p>
+        </details>
+        <details>
+          <summary>Will it work with my existing GPUI app?</summary>
+          <p>
+            It will if the app is on the same GPUI revision. The components are pinned to one, listed in
+            the <a href={u("/introduction/")}>introduction</a>, and an app on another revision has to move
+            to it first.
+          </p>
+        </details>
+        <details>
+          <summary>Is it ready for production?</summary>
+          <p>
+            Matty and Bonsai ship with it, but gpuicn is experimental: component APIs and styling change
+            between releases. Pin one release, and read the
+            <a href={u("/changelog/")}>changelog</a> before you move.
+          </p>
+        </details>
+      </div>
+    </section>
+
+    </div>
+
+    <section class="ch start" aria-labelledby="start">
+      <div class="wrap start__row">
+        <div>
+          <h2 class="block__title" id="start" data-stage-clear>Three commands to a running window</h2>
+          <p class="start__text" data-stage-clear>
+            You need Rust 1.100 or newer. The window has a button that counts clicks, and
+            <a href={u("/installation/")}>Installation</a> covers each step.
+          </p>
+          <p class="start__text" data-stage-clear>
+            You also get {icons.length.toLocaleString("en")} Lucide <a href={u("/icons/")}>icons</a> as
+            Rust names.
+          </p>
+        </div>
+        <Solid art="window" class="start__solid" tilt="-12 -26 3" flight="#f4efe6,#111114,#c95f2b,#f4efe6" />
+        <Code
+          code={`cargo install gpuicn-cli --version ${version} --locked\ngpuicn new my-app\ncd my-app && cargo run`}
+          lang="bash"
+        />
+      </div>
+    </section>
+
+    <div class="ch paper">
+      <div class="wrap"><Family /></div>
+    </div>
   </div>
+  <script src="../scripts/stage.ts"></script>
 </Base>
 
 <style>
   .home {
+    --field: #e07a45;
+    --field-ink: #111114;
+    --melt: clamp(8.75rem, 24vw, 25rem);
+    overflow-x: clip;
+  }
+  /* The blocks move on one canvas between the coloured grounds and
+     everything on them, so grounds stay unpositioned and .wrap sits above. */
+  .wrap {
+    position: relative;
+    z-index: 2;
     width: 100%;
-    max-width: 78rem;
+    max-width: 90rem;
     margin-inline: auto;
-    padding: 0 1.5rem 6rem;
+    padding-inline: 1rem;
   }
+  @media (min-width: 45rem) {
+    .wrap {
+      padding-inline: 2rem;
+    }
+  }
+
   .hero {
+    padding-top: 6.5rem;
+    padding-bottom: clamp(3.5rem, 7vw, 7rem);
+    background: var(--field);
+    color: var(--field-ink);
+  }
+  .hero__copy {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     justify-items: start;
-    gap: 1.1rem;
-    padding: 4.5rem 0 2.75rem;
   }
-  .hero__pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.2rem 0.7rem 0.2rem 0.25rem;
-    border: 1px solid var(--rule);
-    border-radius: 999px;
-    font-size: 0.84rem;
-    color: var(--ink-2);
+  .hero :global(.hero__solid) {
+    width: min(74vw, 24rem);
+    aspect-ratio: 1;
+    margin: 2rem auto 0;
   }
-  .hero__pill:hover {
-    color: var(--ink);
-    border-color: var(--rule-2);
+  @media (min-width: 60rem) {
+    .hero__copy {
+      min-height: min(calc(100svh - 9.5rem), 54rem);
+      align-content: center;
+    }
+    .hero :global(.hero__solid) {
+      position: absolute;
+      right: max(3%, calc(50vw - 43rem));
+      top: 5rem;
+      width: min(42vw, 40rem);
+      height: min(calc(100svh - 7rem), 56rem);
+      aspect-ratio: auto;
+      margin: 0;
+    }
   }
-  .hero__pill svg {
-    width: 0.85rem;
-    height: 0.85rem;
-    stroke: currentColor;
-    fill: none;
-    stroke-width: 1.75;
-    stroke-linecap: round;
-    stroke-linejoin: round;
+  .hero__copy :focus-visible {
+    outline-color: var(--field-ink);
+  }
+  .hero__eyebrow {
+    margin-bottom: 1.1rem;
+  }
+  .hero__eyebrow a {
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
   }
   .hero__title {
-    max-width: 16ch;
+    max-width: 6em;
     font-weight: 600;
-    font-size: clamp(2.6rem, 6.2vw, 4.6rem);
-    line-height: 1.02;
-    letter-spacing: -0.04em;
+    font-size: clamp(3rem, 8.8vw, 9.5rem);
+    line-height: 0.88;
+    letter-spacing: -0.062em;
     text-wrap: balance;
   }
   .hero__lede {
-    max-width: 40rem;
+    max-width: 31rem;
+    margin-top: 1.5rem;
+    font-size: clamp(1.08rem, 1.7vw, 1.25rem);
+    line-height: 1.5;
+    text-wrap: pretty;
   }
   .hero__cta {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.6rem;
-    margin-top: 0.4rem;
+    gap: 0.7rem;
+    margin-top: 1.9rem;
+  }
+  .hero__btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 3.1rem;
+    padding: 0.6rem 1.3rem;
+    border: 1px solid var(--field-ink);
+    border-radius: 0.6rem;
+    font-weight: 500;
+    font-size: 1.03rem;
+  }
+  .hero__btn:hover {
+    background: rgb(17 17 20 / 0.1);
+  }
+  .hero__btn--primary,
+  .hero__btn--primary:hover {
+    background: var(--field-ink);
+    color: #fafaf9;
+  }
+  .hero__btn--primary:hover {
+    background: #2a2a30;
+  }
+  .hero__install {
+    width: min(100%, 21rem);
+    margin-top: 0.9rem;
+  }
+  .motion {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    min-height: 2.25rem;
+    margin-top: 1.5rem;
+    font-size: 0.88rem;
+  }
+  .motion button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-height: 2.25rem;
+    padding: 0 0.9rem 0 0.5rem;
+    border-radius: 99px;
+    background: rgb(17 17 20 / 0.12);
+    font-weight: 500;
+  }
+  .motion button:hover {
+    background: rgb(17 17 20 / 0.2);
+  }
+  .motion [hidden] {
+    display: none;
+  }
+  .motion i {
+    display: grid;
+    align-items: center;
+    width: 30px;
+    height: 20px;
+    padding: 3px;
+    border-radius: 99px;
+    background: rgb(17 17 20 / 0.45);
+  }
+  .motion i::before {
+    content: "";
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--field);
+    transition: translate 0.2s;
+  }
+  .motion [aria-pressed="true"] i {
+    background: var(--field-ink);
+  }
+  .motion [aria-pressed="true"] i::before {
+    translate: 10px 0;
+  }
+  .motion p {
+    font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 45rem) {
+    .motion p {
+      display: none;
+    }
+  }
+  .hero__install :global(.code__copy) {
+    top: 0.75rem;
+  }
+  .hero__install :global(.code) {
+    --code: var(--paper);
+    background: var(--paper);
+    border-color: transparent;
+    border-radius: 0.6rem;
+    color: var(--ink);
   }
 
+  .hero :global(.held) {
+    margin-top: clamp(2.5rem, 5vw, 4rem);
+  }
   .stage {
     border: 1px solid var(--rule-2);
-    border-radius: calc(var(--radius) * 1.4);
+    border-radius: 1.1rem;
+    background: var(--paper);
+    color: var(--ink);
     overflow: hidden;
-    box-shadow: 0 30px 60px -30px rgb(0 0 0 / 0.18);
+    box-shadow: 0 40px 90px -30px rgb(0 0 0 / 0.55);
+  }
+  .stage__board {
+    position: relative;
+  }
+  .stage__still {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 0 0;
+    visibility: hidden;
   }
   .stage__bar {
     display: flex;
@@ -202,8 +417,7 @@ const newest = components.filter(isNew)
     display: flex;
     align-items: center;
     gap: 0.55rem;
-    font-size: 0.86rem;
-    color: var(--ink-2);
+    font-size: 0.9rem;
   }
   .stage__dot {
     flex: none;
@@ -211,14 +425,109 @@ const newest = components.filter(isNew)
     height: 0.5rem;
     border-radius: 50%;
     background: #22c55e;
-    box-shadow: 0 0 0 3px rgb(34 197 94 / 0.2);
+  }
+
+  /* Chapters: one continuous ground that turns from each colour into the next
+     (--from), in the space above the words and never behind them. */
+  .ch {
+    padding-block: calc(var(--melt) + 1.5rem) clamp(3.5rem, 7vw, 7rem);
+    background: var(--to);
+    background: linear-gradient(in oklab to bottom, var(--from), var(--to) var(--melt));
+  }
+  .hero + .ch,
+  .start + .ch {
+    --from: var(--field);
+  }
+  .night,
+  .start {
+    --from: var(--paper);
+  }
+  .blue {
+    --from: #111114;
+  }
+  .blue + .ch {
+    --from: #3d5afe;
+  }
+  .paper {
+    --to: var(--paper);
+  }
+  .night {
+    --to: #111114;
+    color: #fafaf9;
+  }
+  .blue {
+    --to: #3d5afe;
+    color: #fff;
+  }
+  .ch:last-child {
+    padding-bottom: clamp(4rem, 8vw, 7rem);
+  }
+  .night :global(.ch__solid) {
+    width: min(64vw, 20rem);
+    aspect-ratio: 1;
+    margin: 0 auto 2rem;
+  }
+  @media (min-width: 60rem) {
+    .night :global(.ch__solid) {
+      position: absolute;
+      z-index: -1;
+      right: 5%;
+      top: -3rem;
+      width: min(34vw, 32rem);
+      margin: 0;
+    }
+  }
+  .night .step {
+    border-color: currentColor;
+  }
+  .night .block__lede,
+  .night .small {
+    color: #b9b9bf;
+  }
+
+  .block {
+    margin-top: clamp(4.5rem, 9vw, 7.5rem);
+  }
+  .block__head {
+    margin-bottom: clamp(2rem, 4vw, 4rem);
+  }
+  .block__head--row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem 1.5rem;
+  }
+  .block__title {
+    font-weight: 600;
+    max-width: 7em;
+    font-size: clamp(2.75rem, 7.6vw, 8rem);
+    line-height: 0.9;
+    letter-spacing: -0.06em;
+    text-wrap: balance;
+    scroll-margin-top: calc(var(--head) + 1.5rem);
+  }
+  .block__lede {
+    max-width: 38rem;
+    margin-top: 1.5rem;
+    font-size: clamp(1.1rem, 1.5vw, 1.3rem);
+    line-height: 1.45;
+    color: var(--ink-2);
+    text-wrap: pretty;
+  }
+  .block__more,
+  .faq a,
+  .start__text a {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
   }
 
   .steps {
+    list-style: none;
+    padding: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 1rem;
-    margin-top: 4rem;
+    gap: 2.25rem 2rem;
   }
   @media (min-width: 56rem) {
     .steps {
@@ -229,114 +538,123 @@ const newest = components.filter(isNew)
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
-    padding: 1.25rem;
-    border: 1px solid var(--rule);
-    border-radius: var(--radius);
-  }
-  .step__num {
-    width: 1.6rem;
-    height: 1.6rem;
-    display: grid;
-    place-items: center;
-    border-radius: 50%;
-    background: var(--paper-2);
-    font-size: 0.8rem;
-    font-weight: 600;
-    margin-bottom: 0.3rem;
+    padding-top: 1.1rem;
+    border-top: 2px solid var(--ink);
   }
   .step .small {
     flex: 1;
-    margin-bottom: 0.5rem;
+    margin-bottom: 0.6rem;
+    font-size: 0.95rem;
   }
-  .step code,
-  .start code {
-    font-size: 0.86em;
+  .step .small code,
+  .faq code {
+    font-size: 0.88em;
   }
 
-  .block {
-    margin-top: 4.5rem;
-  }
-  .block__head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 1rem;
-    margin-bottom: 1.1rem;
-  }
-  .block .h2 {
-    font-size: 1.5rem;
-    letter-spacing: -0.02em;
-  }
-  .block__more {
-    font-size: 0.88rem;
-    color: var(--ink-2);
-  }
-  .block__more:hover {
-    color: var(--ink);
-  }
-  .kinds {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-    gap: 1rem;
-  }
-  .kind {
-    display: grid;
-    align-content: start;
-    gap: 0.4rem;
-    padding: 1rem 1.1rem;
-    border: 1px solid var(--rule);
-    border-radius: var(--radius);
-  }
-  .kind:hover {
-    border-color: var(--ink-3);
-  }
-  .kind__title {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    font-weight: 600;
-  }
-  .kind__count {
-    font-weight: 400;
-    font-size: 0.84rem;
-    color: var(--ink-3);
-  }
-  .kind__names {
-    font-size: 0.84rem;
-    line-height: 1.5;
-    color: var(--ink-2);
-  }
   .fresh {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
     gap: 1rem;
   }
+
+  @media (min-width: 60rem) {
+    .questions {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+      gap: 4rem;
+    }
+    .questions .faq {
+      margin-top: 0;
+    }
+  }
+  .faq {
+    margin-top: 1.75rem;
+    border-top: 1px solid var(--rule-2);
+  }
+  .faq details {
+    border-bottom: 1px solid var(--rule-2);
+  }
+  .faq summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1.1rem 0;
+    font-weight: 500;
+    font-size: 1.12rem;
+    cursor: pointer;
+    list-style: none;
+  }
+  .faq summary::-webkit-details-marker {
+    display: none;
+  }
+  .faq summary::after {
+    content: "";
+    flex: none;
+    width: 0.55rem;
+    height: 0.55rem;
+    margin-right: 0.3rem;
+    border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    transform: translateY(-0.15rem) rotate(45deg);
+  }
+  .faq details[open] summary::after {
+    transform: translateY(0.1rem) rotate(225deg);
+  }
+  .faq p {
+    max-width: 44rem;
+    padding-bottom: 1.4rem;
+    line-height: 1.6;
+    color: var(--ink-2);
+  }
+  .faq a {
+    color: var(--ink);
+  }
+
   .start {
+    --to: var(--field);
+    color: var(--field-ink);
+  }
+  .start :global(.start__solid) {
+    width: min(64vw, 20rem);
+    aspect-ratio: 1;
+    margin-inline: auto;
+  }
+  @media (min-width: 60rem) {
+    .start__row > :global(.code) {
+      grid-column: 1;
+    }
+    .start :global(.start__solid) {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+      width: min(100%, 34rem);
+    }
+  }
+  .start :focus-visible {
+    outline-color: var(--field-ink);
+  }
+  .start__row {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 1.5rem;
+    gap: 2rem;
     align-items: center;
-    padding: 2rem;
-    border: 1px solid var(--rule);
-    border-radius: calc(var(--radius) * 1.4);
-    background: var(--code);
   }
-  @media (min-width: 56rem) {
-    .start {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  @media (min-width: 60rem) {
+    .start__row {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 4rem;
     }
   }
   .start__text {
-    margin-top: 0.6rem;
-    max-width: 34rem;
-  }
-  .start__text a {
-    color: var(--ink);
-    text-decoration: underline;
-    text-underline-offset: 0.15em;
-    text-decoration-color: var(--rule-2);
+    max-width: 32rem;
+    margin-top: 1rem;
+    font-size: 1.05rem;
+    line-height: 1.5;
   }
   .start :global(.code) {
+    --code: var(--paper);
     background: var(--paper);
+    border-color: transparent;
+    color: var(--ink);
   }
 </style>

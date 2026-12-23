@@ -1,0 +1,79 @@
+---
+/** The other Karya Labs projects, each in the colour of its own icon. */
+const projects = [
+  { id: "matty", name: "Matty", text: "A fast Mattermost client, built with gpuicn", href: "https://karyalabs.dev/matty/" },
+  { id: "bonsai", name: "Bonsai", text: "A native Git client for macOS", href: "https://karyalabs.dev/bonsai/" },
+  { id: "icons", name: "gpui-icons", text: "The complete Lucide set, for any GPUI app", href: "https://karyalabs.dev/gpui-icons/" },
+]
+---
+
+<nav class="family" aria-labelledby="family-title">
+  <h2 class="family__title" id="family-title">More from Karya Labs</h2>
+  <ul>
+    {
+      projects.map((project) => (
+        <li>
+          <a class={`family__card family__card--${project.id}`} href={project.href}>
+            <b>{project.name}</b>
+            <span>{project.text}</span>
+          </a>
+        </li>
+      ))
+    }
+  </ul>
+</nav>
+
+<style>
+  .family__title {
+    font-weight: 600;
+    font-size: clamp(1.7rem, 3vw, 2.4rem);
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+    margin-bottom: 1.5rem;
+  }
+  ul {
+    list-style: none;
+    padding: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+  @media (min-width: 48rem) {
+    ul {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .family__card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 2.5rem;
+    height: 100%;
+    padding: 1.25rem;
+    border-radius: 0.75rem;
+    line-height: 1.4;
+  }
+  .family__card b {
+    font-weight: 600;
+    font-size: 1.6rem;
+    line-height: 1.1;
+    letter-spacing: -0.03em;
+  }
+  .family__card:hover b {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.15em;
+  }
+  .family__card--matty {
+    background: #3d5afe;
+    color: #ffffff;
+  }
+  .family__card--bonsai {
+    background: #0b4f36;
+    color: #ffffff;
+  }
+  .family__card--icons {
+    background: var(--ink);
+    color: var(--paper);
+  }
+</style>

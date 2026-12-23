@@ -1,28 +1,33 @@
 ---
 import { u } from "@/lib/base"
+
+/** On the front page the 3D blocks assemble the window (scripts/stage.ts). */
+const { front = false } = Astro.props as { front?: boolean }
 ---
 
-<section class="matty" aria-labelledby="matty-title">
+<section class:list={["matty", { front }]} aria-labelledby="matty-title">
   <div class="matty__intro">
     <div>
       <p class="small">Built with gpuicn by Karya Labs</p>
-      <h2 class="h2" id="matty-title">See gpuicn in a real app.</h2>
-      <p class="matty__description">
+      <h2 class="h2" id="matty-title" data-stage-clear>See gpuicn in a real app.</h2>
+      <p class="matty__description" data-stage-clear>
         Matty is an open-source Mattermost client built with gpuicn. Explore channels,
         open threads, and try the composer in a sample workspace. No account needed.
       </p>
     </div>
-    <div class="matty__actions">
+    <div class="matty__actions" data-stage-clear>
       <a class="btn btn--primary" href="https://demo.karyalabs.dev/matty/">Try Matty</a>
       <a class="btn" href={u("/showcase/#inside-matty")}>Explore the components</a>
       <a class="matty__source" href="https://github.com/karyalabs/matty">View source</a>
     </div>
   </div>
   <figure>
-    <a class="matty__screen" href="https://demo.karyalabs.dev/matty/" aria-label="Try the Matty demo in your browser">
+    <div class:list={{ held: front }}>
+    <a class="matty__screen" data-stage={front ? "flat" : undefined} data-stage-sticky={front ? "" : undefined} data-stage-flight={front ? "#ff4f7b,#3d1c7a,#2238c9,#ff4f7b" : undefined} href="https://demo.karyalabs.dev/matty/" aria-label="Try the Matty demo in your browser">
       <img class="matty__light" src={u("/showcase/matty-thread-light.png")} alt="Matty with channel navigation, a conversation and its thread open beside it" width="2400" height="1600" decoding="async" />
       <img class="matty__dark" src={u("/showcase/matty-thread-dark.png")} alt="Matty with channel navigation, a conversation and its thread open beside it" width="2400" height="1600" decoding="async" loading="lazy" />
     </a>
+    </div>
     <figcaption class="small">A real app, from sidebar to reply. Open the demo to try it in your browser.</figcaption>
   </figure>
 </section>
@@ -40,4 +45,14 @@ import { u } from "@/lib/base"
   :global([data-theme="dark"]) .matty__screen .matty__light { display: none; }
   :global([data-theme="dark"]) .matty__screen .matty__dark { display: block; }
   figcaption { margin-top: 0.75rem; }
+  .front { margin: 0; }
+  .front .matty__intro { margin-bottom: clamp(2.5rem, 5vw, 5rem); }
+  .front .matty__intro .h2 { max-width: 7em; margin: 1rem 0 1.5rem; font-size: clamp(2.75rem, 7.6vw, 8rem); line-height: 0.9; letter-spacing: -0.06em; }
+  .front .matty__intro { display: grid; justify-items: start; }
+  .front .small, .front .matty__description { color: inherit; }
+  .front .matty__description { font-size: clamp(1.1rem, 1.5vw, 1.3rem); line-height: 1.45; max-width: 34rem; }
+  .front .matty__screen img { max-height: calc(100svh - 7.75rem); object-fit: cover; object-position: left top; }
+  .front .matty__screen { border-radius: 1.1rem; border-color: rgb(17 17 20 / 0.3); box-shadow: 0 40px 90px -30px rgb(0 0 0 / 0.55); }
+  .front .btn { color: inherit; background: transparent; border-color: rgb(255 255 255 / 0.6); min-height: 3rem; padding-inline: 1.2rem; }
+  .front .btn--primary { background: #fff; border-color: #fff; color: #2b45d9; }
 </style>

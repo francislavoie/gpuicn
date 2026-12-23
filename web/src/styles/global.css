@@ -145,7 +145,7 @@ html {
 
 body {
   margin: 0;
-  min-width: 20rem;
+  min-width: 320px;
   min-height: 100svh;
   display: flex;
   flex-direction: column;

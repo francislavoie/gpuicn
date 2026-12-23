@@ -1,0 +1,110 @@
+---
+/**
+ * A drawing the 3D blocks build (scripts/stage.ts). Without them it is the
+ * drawing itself. `code` and `window` are Lucide's code and app-window.
+ */
+interface Props {
+  art: "gpuicn" | "code" | "window"
+  tilt: string
+  flight: string
+  /** Sprinkles the site's colours through a drawing in one ink. */
+  accents?: boolean
+  class?: string
+}
+const { art, tilt, flight, accents = false, class: cls } = Astro.props
+const line = { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.4", "stroke-linecap": "round", "stroke-linejoin": "round" } as const
+---
+
+<div
+  class:list={["solid", cls]}
+  data-stage="solid"
+  data-stage-tilt={tilt}
+  data-stage-flight={flight}
+  data-stage-accents={accents ? "#e07a45,#3d5afe,#a6db4a,#ff4f7b" : undefined}
+>
+  {
+    art === "gpuicn" && (
+      <svg viewBox="-5 -5 74 74" aria-hidden="true">
+        <path fill="#F4EFE6" d="M27 2h28a7 7 0 0 1 7 7v28a7 7 0 0 1-7 7H27a7 7 0 0 1-7-7V9a7 7 0 0 1 7-7Z" />
+        <path fill="currentColor" fill-rule="evenodd" d="M9 20h28a7 7 0 0 1 7 7v28a7 7 0 0 1-7 7H9a7 7 0 0 1-7-7V27a7 7 0 0 1 7-7Zm4 10v22h21V30Z" />
+      </svg>
+    )
+  }
+  {
+    art === "code" && (
+      <svg {...line} aria-hidden="true">
+        <path d="m16 18 6-6-6-6" />
+        <path d="m8 6-6 6 6 6" />
+      </svg>
+    )
+  }
+  {
+    art === "window" && (
+      <svg {...line} aria-hidden="true">
+        <rect x="2" y="4" width="20" height="16" rx="2" />
+        <path d="M10 4v4M2 8h20M6 4v4" />
+      </svg>
+    )
+  }
+</div>
+
+<style is:global>
+  .stage-canvas {
+    z-index: 1;
+    pointer-events: none;
+  }
+  .solid {
+    display: grid;
+    place-items: center;
+  }
+  .solid > svg {
+    width: 82%;
+    height: 82%;
+  }
+  .staged .solid {
+    cursor: pointer;
+  }
+  .staged .solid.built > * {
+    opacity: 0;
+  }
+  /* There is one set of blocks. They knit a window from the top and unravel it
+     from the bottom, and the real one shows down to that edge. The stage sets
+     --shown from the scroll position, so it plays the same both ways. An empty
+     frame marks the place meanwhile. */
+  .staged [data-stage="flat"] {
+    --shown: 1;
+    background: rgb(140 140 150 / calc(0.1 * (1 - var(--shown)))) !important;
+    border-color: rgb(140 140 150 / calc(0.45 * (1 - var(--shown)))) !important;
+    box-shadow: 0 40px 90px -30px rgb(0 0 0 / calc(0.55 * var(--shown))) !important;
+  }
+  .staged [data-stage="flat"] > * {
+    opacity: calc(0.15 + var(--shown) * 3);
+  }
+  .staged [data-stage="flat"] > :is([data-stage-box], img) {
+    opacity: 1;
+    clip-path: inset(0 0 calc(100% * (1 - var(--shown))) 0);
+  }
+  /* It is held in the middle of the screen while they work: its frame is longer
+     than it is by --stage-hold, which the stage sets with --stage-top. */
+  .held::after {
+    content: "";
+    display: block;
+    height: var(--stage-hold, 0);
+  }
+  .staged .held > [data-stage-sticky] {
+    position: sticky;
+    top: var(--stage-top);
+  }
+  @media print {
+    .held::after {
+      display: none;
+    }
+    .stage-canvas {
+      display: none;
+    }
+    .staged [data-stage] > * {
+      opacity: 1 !important;
+      clip-path: none !important;
+    }
+  }
+</style>
