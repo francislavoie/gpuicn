@@ -35,10 +35,9 @@ const version = release.slice(1)
         <div class="hero__install" data-stage-clear>
           <Code code="cargo install gpuicn-cli" lang="bash" />
         </div>
-        <!-- The switch and its reading belong to the 3D blocks; scripts/stage.ts shows them when those run. -->
+        <!-- The switch for the 3D blocks; scripts/stage.ts shows it when those can run. -->
         <div class="motion" data-stage-clear>
-          <button type="button" data-motion aria-pressed="true" hidden><i aria-hidden="true"></i><span>Motion on</span></button>
-          <p data-meter aria-hidden="true" hidden></p>
+          <button type="button" data-motion aria-pressed="true" hidden><i aria-hidden="true"></i>Motion</button>
         </div>
       </div>
       <Solid art="gpuicn" class="hero__solid" tilt="-12 -26 3" flight="#f4efe6,#111114,#c95f2b,#f4efe6" />
@@ -313,61 +312,45 @@ const version = release.slice(1)
     width: min(100%, 21rem);
     margin-top: 0.9rem;
   }
+  /* The switch keeps its place while it is hidden, and its words never change,
+     so nothing around it moves. */
   .motion {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem 1rem;
-    min-height: 2.25rem;
     margin-top: 1.5rem;
-    font-size: 0.88rem;
   }
   .motion button {
     display: inline-flex;
     align-items: center;
     gap: 0.55rem;
     min-height: 2.25rem;
-    padding: 0 0.9rem 0 0.5rem;
-    border-radius: 99px;
-    background: rgb(17 17 20 / 0.12);
-    font-weight: 500;
+    font-size: 0.88rem;
   }
-  .motion button:hover {
-    background: rgb(17 17 20 / 0.2);
-  }
-  .motion [hidden] {
-    display: none;
+  .motion button[hidden] {
+    visibility: hidden;
   }
   .motion i {
     display: grid;
     align-items: center;
-    width: 30px;
-    height: 20px;
+    width: 28px;
+    height: 18px;
     padding: 3px;
     border-radius: 99px;
-    background: rgb(17 17 20 / 0.45);
+    background: rgb(17 17 20 / 0.5);
+    transition: background-color 0.2s;
   }
   .motion i::before {
     content: "";
-    width: 14px;
-    height: 14px;
+    width: 12px;
+    height: 12px;
     border-radius: 50%;
     background: var(--field);
     transition: translate 0.2s;
   }
+  .motion button:hover i,
   .motion [aria-pressed="true"] i {
     background: var(--field-ink);
   }
   .motion [aria-pressed="true"] i::before {
     translate: 10px 0;
-  }
-  .motion p {
-    font-variant-numeric: tabular-nums;
-  }
-  @media (max-width: 45rem) {
-    .motion p {
-      display: none;
-    }
   }
   .hero__install :global(.code__copy) {
     top: 0.75rem;

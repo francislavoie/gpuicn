@@ -4,24 +4,15 @@
 // (karyalabs/karyalabs.dev, src/stage). It loads once the page is idle, and not
 // with reduced motion, data saving, or neither WebGPU nor WebGL 2; without it
 // every picture is simply there.
-interface Stats {
-  engine: string
-  blocks: number
-  script: number
-  asleep: boolean
-}
-
 const STAGE = "/stage/1/stage.js"
 const KEY = "karya-motion"
 const root = document.documentElement
 const button = document.querySelector<HTMLButtonElement>("[data-motion]")
-const meter = document.querySelector<HTMLElement>("[data-meter]")
 const still = document.querySelector<HTMLImageElement>("[data-still]")
 const saver = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
 
 if (
   button &&
-  meter &&
   !matchMedia("(prefers-reduced-motion: reduce)").matches &&
   ("gpu" in navigator || "WebGL2RenderingContext" in window)
 ) {
@@ -29,8 +20,6 @@ if (
   const show = (on: boolean) => {
     button.hidden = false
     button.setAttribute("aria-pressed", String(on))
-    button.querySelector("span")!.textContent = on ? "Motion on" : "Motion off"
-    meter.hidden = !on
   }
   // The live board can't be read back, so its picture on the hub stands in.
   const picture = () => {
@@ -85,14 +74,4 @@ if (
     picture()
     document.dispatchEvent(new Event("stage:theme"))
   }).observe(root, { attributes: true, attributeFilter: ["data-theme"] })
-
-  let shown = 0
-  document.addEventListener("stage:frame", (event) => {
-    const s = (event as CustomEvent<Stats>).detail
-    const now = performance.now()
-    if (now - shown < 180 && !s.asleep) return
-    shown = now
-    const text = `${s.blocks.toLocaleString("en")} blocks on ${s.engine}, ${s.script.toFixed(1)} ms of script a frame. ${s.asleep ? "Asleep until you move." : "Drawing."}`
-    if (meter.textContent !== text) meter.textContent = text
-  })
 }
