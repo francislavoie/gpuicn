@@ -152,7 +152,16 @@ jobs:
           test "$(git -C gpuicn rev-parse HEAD)" = "$SHA"
           python3 gpuicn/scripts/matty-consumer.py matty "$VERSION" --candidate
           cd matty
-          cargo test --locked -p matty-app --test first_minutes --test new_message
+          set -o pipefail
+          # Matty keeps its app tests in one binary, a module per journey. A
+          # filter that matches nothing passes, so check each one finds tests.
+          for journey in first_minutes new_message; do
+            cargo test --locked -p matty-app --test suite "$journey::" | tee journey.log
+            grep -Eq '^test result: ok\. [1-9]' journey.log || {
+              echo "::error::Matty has no $journey tests in its suite"
+              exit 1
+            }
+          done
 
   tag:
     needs: [plan, verify, matty]
