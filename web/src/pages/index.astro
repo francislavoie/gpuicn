@@ -35,10 +35,6 @@ const version = release.slice(1)
         <div class="hero__install" data-stage-clear>
           <Code code="cargo install gpuicn-cli" lang="bash" />
         </div>
-        <!-- The switch for the 3D blocks; scripts/stage.ts shows it when those can run. -->
-        <div class="motion" data-stage-clear>
-          <button type="button" data-motion aria-pressed="true" hidden><i aria-hidden="true"></i>Motion</button>
-        </div>
       </div>
       <Solid art="gpuicn" class="hero__solid" tilt="-12 -26 3" flight="#f4efe6,#111114,#c95f2b,#f4efe6" />
       <div class="wrap">
@@ -311,46 +307,6 @@ const version = release.slice(1)
   .hero__install {
     width: min(100%, 21rem);
     margin-top: 0.9rem;
-  }
-  /* The switch keeps its place while it is hidden, and its words never change,
-     so nothing around it moves. */
-  .motion {
-    margin-top: 1.5rem;
-  }
-  .motion button {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.55rem;
-    min-height: 2.25rem;
-    font-size: 0.88rem;
-  }
-  .motion button[hidden] {
-    visibility: hidden;
-  }
-  .motion i {
-    display: grid;
-    align-items: center;
-    width: 28px;
-    height: 18px;
-    padding: 3px;
-    border-radius: 99px;
-    background: rgb(17 17 20 / 0.5);
-    transition: background-color 0.2s;
-  }
-  .motion i::before {
-    content: "";
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: var(--field);
-    transition: translate 0.2s;
-  }
-  .motion button:hover i,
-  .motion [aria-pressed="true"] i {
-    background: var(--field-ink);
-  }
-  .motion [aria-pressed="true"] i::before {
-    translate: 10px 0;
   }
   .hero__install :global(.code__copy) {
     top: 0.75rem;

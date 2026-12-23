@@ -16,19 +16,22 @@ if (
   !matchMedia("(prefers-reduced-motion: reduce)").matches &&
   ("gpu" in navigator || "WebGL2RenderingContext" in window)
 ) {
-  let stage: { stop(): void } | undefined
+  let stage: { stop(into?: Element): void } | undefined
   const show = (on: boolean) => {
     button.hidden = false
-    button.setAttribute("aria-pressed", String(on))
+    button.setAttribute("aria-label", on ? "Pause motion" : "Play motion")
   }
   // The live board can't be read back, so its picture on the hub stands in.
   const picture = () => {
     if (still) still.src = `/shots/gpuicn-${root.dataset.theme === "dark" ? "dark" : "light"}.webp`
   }
-  const start = async () => {
+  // The blocks come out of the control they are paused with. Unasked, they do so
+  // only where that doesn't cross the words: at the top of the page, with the
+  // logo beside them.
+  const start = async (pressed = false) => {
     picture()
     try {
-      stage = (await import(/* @vite-ignore */ STAGE)).start()
+      stage = (await import(/* @vite-ignore */ STAGE)).start(pressed || (scrollY < innerHeight && innerWidth >= 960) ? button : undefined)
     } catch {
       return
     }
@@ -64,10 +67,13 @@ if (
       // The choice lasts for this page.
     }
     if (stage) {
-      stage.stop()
+      stage.stop(button)
       stage = undefined
       show(false)
-    } else start()
+    } else {
+      show(true)
+      start(true)
+    }
   })
   new MutationObserver(() => {
     if (!stage) return
