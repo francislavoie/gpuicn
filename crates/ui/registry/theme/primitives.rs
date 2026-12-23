@@ -481,6 +481,46 @@ pub fn image(source: impl Into<ImageSource>) -> Img {
     image
 }
 
+/// How far the window's own content sits inside its surface on each side:
+/// a client-decorated window (Linux under client-side decorations, not
+/// tiled or maximized) draws its shadow and a 1px border around its
+/// content, and `window.viewport_size()` includes them. Zero on every side
+/// elsewhere. A layer that covers the window, such as a full-window viewer
+/// or the toasts, lays itself out inside these so it neither spills into
+/// the shadow nor gets cut by the window's rounded frame.
+pub fn window_insets(window: &Window) -> gpui_kit::Edges<Pixels> {
+    let mut insets = gpui_kit::component::window_paddings(window);
+    if let gpui_kit::Decorations::Client { tiling } = window.window_decorations() {
+        let border = px(1.);
+        if !tiling.top {
+            insets.top += border;
+        }
+        if !tiling.bottom {
+            insets.bottom += border;
+        }
+        if !tiling.left {
+            insets.left += border;
+        }
+        if !tiling.right {
+            insets.right += border;
+        }
+    }
+    insets
+}
+
+/// The window's content area within its surface, from [`window_insets`].
+pub fn window_content(window: &Window) -> gpui_kit::Bounds<Pixels> {
+    let insets = window_insets(window);
+    let viewport = window.viewport_size();
+    gpui_kit::Bounds::new(
+        gpui_kit::point(insets.left, insets.top),
+        gpui_kit::size(
+            (viewport.width - insets.left - insets.right).max(px(0.)),
+            (viewport.height - insets.top - insets.bottom).max(px(0.)),
+        ),
+    )
+}
+
 /// The element id [`image`] gives a picture of `source`.
 pub fn image_id(source: &ImageSource) -> gpui_kit::ElementId {
     use std::hash::Hash as _;
