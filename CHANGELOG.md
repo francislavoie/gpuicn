@@ -15,6 +15,7 @@ Notable changes to gpuicn. Detailed notes for each release are in
 ### Fixed
 
 - Message List: a click on the jump pill no longer also clicks the message under it, such as a picture that opened.
+- OTP Field: pasting a code works in a browser, where it did nothing.
 
 ## 0.16.2
 

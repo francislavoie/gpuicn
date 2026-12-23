@@ -34,6 +34,38 @@ pub fn paste_code(state: &Entity<OtpState>, text: &str, window: &mut Window, cx:
     true
 }
 
+/// Pastes the clipboard's code, once the browser hands it over on the web.
+fn paste_clipboard(state: &Entity<OtpState>, window: &mut Window, cx: &mut App) {
+    if let Some(item) = cx.read_from_clipboard() {
+        if let Some(text) = item.text() {
+            paste_code(state, &text, window, cx);
+        }
+        return;
+    }
+    // On the web only the asynchronous read has anything, and the browser
+    // allows it only when it starts here, inside the key press. It may ask
+    // first, so a code typed or a field left meanwhile wins over the paste.
+    let read = cx.read_from_clipboard_async();
+    let before = state.read(cx).value().clone();
+    let state = state.downgrade();
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Some(text)) = read.await.map(|item| item.and_then(|item| item.text())) else {
+                return;
+            };
+            cx.update(|window, cx| {
+                if let Some(state) = state.upgrade()
+                    && state.focus_handle(cx).is_focused(window)
+                    && *state.read(cx).value() == before
+                {
+                    paste_code(&state, &text, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+}
+
 /// The value after pasting `text` into a code of `length` cells holding `current`.
 fn pasted_value(current: &str, text: &str, length: usize) -> Option<String> {
     let digits: Vec<char> = text
@@ -159,11 +191,7 @@ impl RenderOnce for OtpField {
             .key_context(super::theme::OTP_CONTEXT)
             .when(!self.disabled && !self.read_only, |root| {
                 let state = self.state.clone();
-                root.on_action(move |_: &Paste, window, cx| {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        paste_code(&state, &text, window, cx);
-                    }
-                })
+                root.on_action(move |_: &Paste, window, cx| paste_clipboard(&state, window, cx))
             })
             .when(self.disabled, disabled::style)
             .when(!self.disabled, |root| {
