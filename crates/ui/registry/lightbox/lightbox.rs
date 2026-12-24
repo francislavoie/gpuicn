@@ -23,8 +23,9 @@ use super::menu::{Menu, MenuItem, MenuState};
 use super::theme::{
     UiText, UiTheme,
     locale::{self, DirectionalStyled as _},
-    primitives::dismiss,
+    primitives::{dismiss, window_content},
 };
+use super::title_bar::{traffic_light_inset, window_drag_area};
 
 /// The largest zoom, as a multiple of the fitted size.
 pub const MAX_ZOOM: f32 = 8.;
@@ -826,10 +827,12 @@ impl Render for LightboxState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = UiTheme::read(cx).clone();
         let id = ElementId::from(("lightbox", cx.entity_id()));
-        let viewport = window.viewport_size();
+        // The window's content, which is less than its surface where the
+        // window draws its own shadow and border.
+        let content = window_content(window);
         let bar = theme.space(BAR);
-        self.stage = point(viewport.width, (viewport.height - bar).max(px(0.)));
-        self.stage_origin = point(px(0.), bar);
+        self.stage = point(content.size.width, (content.size.height - bar).max(px(0.)));
+        self.stage_origin = point(content.origin.x, content.origin.y + bar);
         let strip = self.strip();
         if strip {
             // A stage of another size (the first render, or a resized
@@ -1129,12 +1132,16 @@ pub fn lightbox(
     let zoom_out = state.clone();
     let zoom_in = state.clone();
     let top = div()
+        .id((id.clone(), "bar"))
         .flex_none()
         .h(theme.space(BAR))
         .flex_row_in(dir)
         .items_center()
         .gap(theme.space(2.))
         .px(theme.space(4.))
+        // Clear of macOS's traffic lights, which sit over the window's
+        // top left whatever covers it.
+        .pl(theme.space(4.) + traffic_light_inset(window))
         .text_color(white)
         .child(
             div()
@@ -1203,6 +1210,11 @@ pub fn lightbox(
             icon_button((id.clone(), "close").into(), close_label, LucideIcon::X)
                 .on_click(move |_, window, cx| close.close(window, cx)),
         );
+    // The bar moves the window as a title bar does: the viewer covers the
+    // window's own title area.
+    let top = window_drag_area((id.clone(), "drag"), top, window, cx);
+    let content = window_content(window);
+    let corners = gpui_kit::component::window_corner_radii(window, cx);
     let key_state = state.clone();
     // Escape is an action in the lightbox's own key context, so an app's
     // Escape shortcut around it doesn't swallow the key.
@@ -1214,8 +1226,13 @@ pub fn lightbox(
     .role(Role::Dialog)
     .aria_label(viewer_label)
     .track_focus(&focus)
-    .relative()
-    .size_full()
+    // Over the window's content, not its shadow: a client-decorated
+    // window's frame would cut off what lies in it.
+    .absolute()
+    .left(content.origin.x)
+    .top(content.origin.y)
+    .w(content.size.width)
+    .h(content.size.height)
     .occlude()
     .on_key_down(move |event, _, cx| {
         if key_state.update(cx, |state, cx| state.handle_key(event, cx)) {
@@ -1237,7 +1254,15 @@ pub fn lightbox(
         .backdrop(
             div()
                 .absolute()
-                .inset_0()
+                .left(content.origin.x)
+                .top(content.origin.y)
+                .w(content.size.width)
+                .h(content.size.height)
+                // Rounded as the window's frame is.
+                .rounded_tl(corners.top_left)
+                .rounded_tr(corners.top_right)
+                .rounded_bl(corners.bottom_left)
+                .rounded_br(corners.bottom_right)
                 .bg(hsla(0., 0., 0., 0.92))
                 .occlude(),
         )
@@ -1767,6 +1792,132 @@ mod tests {
         cx.simulate_keystrokes("end");
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(read(cx).0, 4, "End shows the last page");
+    }
+
+    /// One picture in a lightbox, open in a test window, after `setup`
+    /// has had the window (for its decorations).
+    fn open_picture(
+        cx: &mut TestAppContext,
+        setup: impl FnOnce(&mut gpui_kit::Window),
+    ) -> (
+        gpui_kit::Entity<LightboxState>,
+        &mut gpui_kit::VisualTestContext,
+    ) {
+        cx.update(super::super::theme::init);
+        let (app, cx) = cx.add_window_view(|_, cx| App {
+            handle: super::DialogHandle::new(false),
+            state: cx.new(|_| {
+                LightboxState::new([LightboxImage::new("a.png", "a.png").dimensions(400, 300)])
+            }),
+            marked: false,
+        });
+        cx.update(|window, cx| {
+            setup(window);
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            let handle = app.read(cx).handle.clone();
+            handle.open(window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let state = app.read_with(cx, |app, _| app.state.clone());
+        (state, cx)
+    }
+
+    /// A window that draws its own shadow and border (client-side
+    /// decorations on Linux, floating) has its content inside them: the
+    /// viewer lays its bar and stage there, not over the shadow, where the
+    /// frame cut its title off. A window with none keeps the whole surface.
+    #[gpui_kit::test]
+    fn the_viewer_lies_inside_the_windows_own_frame(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestQueryExt as _;
+        let inset = px(10.);
+        let (state, cx) = open_picture(cx, |window| {
+            window.set_client_inset(inset);
+        });
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_decorations_change(
+            handle,
+            gpui_kit::Decorations::Client {
+                tiling: gpui_kit::Tiling::default(),
+            },
+        );
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let bar = cx.update(|_, cx| super::UiTheme::read(cx).space(super::BAR));
+        // The shadow and the 1px border on every side.
+        let edge = inset + px(1.);
+        let (stage, origin) = state.read_with(cx, |state, _| (state.stage, state.stage_origin));
+        assert_eq!(
+            stage,
+            point(
+                viewport.width - edge * 2.,
+                viewport.height - edge * 2. - bar
+            )
+        );
+        assert_eq!(origin, point(edge, edge + bar));
+        let close = cx.update(|window, _| window.find_by_label("Close").bounds());
+        // The viewer's Close is the bar's last button, at its usual end
+        // padding: the window's own controls, which client decorations
+        // draw in the header, don't join it (a second ✕ would quit).
+        let end = cx.update(|_, cx| super::UiTheme::read(cx).space(4.));
+        assert_eq!(close.right(), viewport.width - edge - end, "{close:?}");
+        assert!(
+            close.top() >= edge,
+            "the bar is inside the frame: {close:?}"
+        );
+
+        // Server-decorated, the content is the whole surface.
+        cx.simulate_window_decorations_change(handle, gpui_kit::Decorations::Server);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let (stage, origin) = state.read_with(cx, |state, _| (state.stage, state.stage_origin));
+        assert_eq!(stage, point(viewport.width, viewport.height - bar));
+        assert_eq!(origin, point(px(0.), bar));
+    }
+
+    /// The viewer covers the window's title area, so its bar moves the
+    /// window as a title bar does. The test window panics on the move.
+    #[gpui_kit::test]
+    #[should_panic(expected = "not implemented")]
+    fn dragging_the_bar_moves_the_window(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+        let (_, cx) = open_picture(cx, |_| {});
+        let viewport = cx.update(|window, _| window.viewport_size());
+        // The bar's empty middle, between the title and the buttons.
+        let at = point(viewport.width / 2., px(20.));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            at + point(px(40.), px(10.)),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+    }
+
+    /// A press on the bar that doesn't move, or a press on its buttons,
+    /// stays a click: the viewer stays open and Close still closes it.
+    #[gpui_kit::test]
+    fn the_bars_buttons_still_click(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, test::TestQueryExt as _};
+        let (_, cx) = open_picture(cx, |_| {});
+        let viewport = cx.update(|window, _| window.viewport_size());
+        cx.simulate_click(point(viewport.width / 2., px(20.)), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let close = cx.update(|window, _| window.find_by_label("Close").bounds().center());
+        let zoom_in = cx.update(|window, _| window.find_by_label("Zoom in").bounds().center());
+        cx.simulate_click(zoom_in, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(close, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            cx.update(|window, _| window.try_find_by_label("Close").is_none()),
+            "Close closed the viewer"
+        );
     }
 
     fn letter_pages(count: usize) -> Vec<LightboxImage> {

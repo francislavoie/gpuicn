@@ -213,6 +213,20 @@ fn icon_button(
         )
 }
 
+/// The action's icon at rest, its fill on hover and keyboard focus, and its
+/// icon on that fill. The icon at rest is a step stronger than the card's
+/// secondary text; the fill is the primary color, so the state shows at 3:1
+/// or more against the card.
+fn action_colors(theme: &UiTheme) -> (gpui_kit::Rgba, gpui_kit::Rgba, gpui_kit::Rgba) {
+    let colors = theme.colors;
+    let rest = theme.opaque(colors.card.blend(colors.foreground.opacity(0.8)));
+    (
+        rest,
+        theme.opaque(colors.primary),
+        colors.primary_foreground,
+    )
+}
+
 impl RenderOnce for Attachment {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = UiTheme::read(cx).clone();
@@ -245,22 +259,63 @@ impl RenderOnce for Attachment {
                 &theme,
             )
         });
+        let is_image = self.image.is_some();
+        // The card's end, from its divider to its edge, on a file card; a
+        // 32px square on an image. Its own fill on hover and keyboard focus,
+        // apart from the card's: the primary color, which keeps 3:1 against
+        // the card in light, dark and app themes.
         let action = self.action.as_ref().map(|action| {
             let (handler, label) = (action.handler.clone(), action.label.clone());
+            let (rest, fill, on_fill) = action_colors(&theme);
+            let ring = colors.ring;
+            let radius = theme.radius.lg - px(1.);
+            // The icon follows the button's hover through its group: an
+            // svg takes no color from its parent.
+            let group: SharedString = format!("{:?}.action", self.id).into();
+            let icon_group = group.clone();
+            let button = Button::new((self.id.clone(), "action"))
+                .aria_label(label.clone())
+                .on_click(move |event, window, cx| {
+                    // The card's own click doesn't follow.
+                    cx.stop_propagation();
+                    handler(event, window, cx)
+                })
+                .style_with(move |base| {
+                    base.group(group.clone())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(fill))
+                        // From the keyboard, a ring in the ring color (3:1
+                        // against the card) inside the end, around the icon.
+                        .focus_visible(move |style| style.border_2().border_color(ring))
+                })
+                .child(
+                    lucide(action.icon)
+                        .size(theme.space(4.))
+                        .text_color(rest)
+                        .group_hover(icon_group, move |style| style.text_color(on_fill)),
+                );
+            let button = if is_image {
+                button
+                    .size_8()
+                    .rounded_md()
+                    .bg(colors.background.opacity(0.9))
+            } else {
+                button.h_full().w(theme.space(10.)).rounded_end(dir, radius)
+            };
             div()
                 .flex_shrink_0()
-                .rounded_md()
-                .child(icon_button(
-                    (self.id.clone(), "action").into(),
-                    action.icon,
-                    label.clone(),
-                    Rc::new(move |event, window, cx| {
-                        // The card's own click doesn't follow.
-                        cx.stop_propagation();
-                        handler(event, window, cx)
-                    }),
-                    &theme,
-                ))
+                .when(!is_image, |end| {
+                    let end = end.h_full().border_color(colors.border);
+                    if dir.is_rtl() {
+                        end.border_r_1()
+                    } else {
+                        end.border_l_1()
+                    }
+                })
+                .child(button)
                 .anchored_tooltip(move |_, cx| text_tooltip(label.clone(), cx))
         });
         let retry = self.on_retry.clone().filter(|_| failed).map(|handler| {
@@ -275,7 +330,6 @@ impl RenderOnce for Attachment {
         // GPUI clips children to a rectangle, not to the card's rounded
         // corners, so the bar stays clear of them and images carry the inner radius.
         let inner_radius = theme.radius.lg - px(1.);
-        let is_image = self.image.is_some();
         let progress_bar = progress.map(|progress| {
             let (inset, bottom, height) = if is_image {
                 (theme.space(1.5), theme.space(1.5), px(3.))
@@ -409,9 +463,7 @@ impl RenderOnce for Attachment {
                             .inset_end(dir, theme.space(1.))
                             .flex_row_in(dir)
                             .gap(theme.space(1.))
-                            .children(
-                                action.map(|action| action.bg(colors.background.opacity(0.9))),
-                            )
+                            .children(action)
                             .children(remove.map(|remove| {
                                 div()
                                     .rounded_md()
@@ -429,7 +481,16 @@ impl RenderOnce for Attachment {
                 .items_center()
                 .gap(theme.space(3.))
                 .padding_start(dir, theme.space(2.))
-                .padding_end(dir, theme.space(1.5))
+                // A card with an action ends in it, from its divider to its
+                // edge.
+                .padding_end(
+                    dir,
+                    if action.is_some() && retry.is_none() && remove.is_none() {
+                        px(0.)
+                    } else {
+                        theme.space(1.5)
+                    },
+                )
                 .child(
                     div()
                         .size(theme.space(10.))
@@ -722,11 +783,16 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let card = cx.debug_bounds("pdf").unwrap();
         let button = cx.update(|window, _| window.find_by_label("Download").bounds());
-        // Inside the card, at its end, vertically centred.
+        // The card's end, from its divider to its edge: a hit area of at
+        // least 32px each way, vertically centred.
         assert!(card.contains(&button.origin) && card.contains(&button.bottom_right()));
         assert!(
-            card.right() - button.right() < px(12.),
+            card.right() - button.right() <= px(1.),
             "{card:?} {button:?}"
+        );
+        assert!(
+            button.size.width >= px(32.) && button.size.height >= px(32.),
+            "{button:?}"
         );
         assert!((card.center().y - button.center().y).abs() < px(1.));
 
@@ -772,5 +838,28 @@ mod tests {
         });
         cx.simulate_event(gpui_kit::KeyUpEvent { keystroke: enter });
         assert_eq!(*log.borrow(), ["download", "open", "download"]);
+    }
+
+    /// The action's icon reads at rest, and its hover and focus fill stands
+    /// out from the card, at 3:1 or more, with its icon readable on it: in
+    /// light, dark and a Mattermost-like theme with a blue primary.
+    #[test]
+    fn the_actions_colors_keep_their_contrast() {
+        use super::super::button::contrast_ratio;
+        use super::UiTheme;
+        let mut mattermost = UiTheme::neutral_light();
+        mattermost.colors.primary = gpui_kit::rgb(0x1c58d9);
+        mattermost.colors.primary_foreground = gpui_kit::rgb(0xffffff);
+        for theme in [
+            UiTheme::neutral_light(),
+            UiTheme::neutral_dark(),
+            mattermost,
+        ] {
+            let card = theme.opaque(theme.colors.card);
+            let (rest, fill, on_fill) = super::action_colors(&theme);
+            assert!(contrast_ratio(rest, card) >= 3., "the icon at rest");
+            assert!(contrast_ratio(fill, card) >= 3., "the hover fill");
+            assert!(contrast_ratio(on_fill, fill) >= 3., "the icon on the fill");
+        }
     }
 }

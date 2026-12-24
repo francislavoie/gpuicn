@@ -250,7 +250,7 @@ dependencies = ["button", "dialog"]
 description = "A full-window image viewer with zoom, pan and previous and next."
 category = "overlays"
 since = "0.7.0"
-dependencies = ["button", "dialog", "menu"]
+dependencies = ["button", "dialog", "menu", "title_bar"]
 
 [components.menu]
 title = "Dropdown Menu"

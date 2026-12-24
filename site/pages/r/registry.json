@@ -1906,6 +1906,11 @@
           "target": "~/src/ui/menu.rs"
         },
         {
+          "path": "registry/title_bar/title_bar.rs",
+          "type": "registry:file",
+          "target": "~/src/ui/title_bar.rs"
+        },
+        {
           "path": "registry/lightbox/lightbox.rs",
           "type": "registry:file",
           "target": "~/src/ui/lightbox.rs"

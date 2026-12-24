@@ -43,3 +43,14 @@ reader's place is kept as an image and a fraction of it, not in pixels, so
 `show` before the first render, a resized window or images of new sizes all
 keep the same spot on the same image. An image of unknown size is a square as
 wide as the widest image. `set_images` starts a strip over at zoom 1.
+
+The viewer covers the window, title area included, so its bar works as a title
+bar: dragging it moves the window, a double-click zooms it, and on
+client-decorated Linux a right-click opens the window menu, through
+`title_bar::window_drag_area`; the bar's buttons keep their clicks. The bar
+starts clear of macOS's traffic lights (`traffic_light_inset`). It doesn't
+show the window's own controls where the app draws them (Windows, Linux under
+client-side decorations): the viewer's Close stays the only ✕ in the bar, so it
+can't be mistaken for the window's. In a window that draws its own shadow and border, the popup,
+the backdrop (rounded as the frame), the stage and its zoom anchor all use the
+window's content area (`primitives::window_content`), not the whole surface.

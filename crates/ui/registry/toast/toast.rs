@@ -639,7 +639,7 @@ impl ToastState {
     /// with the notifications that named no position of their own last.
     fn edge(&self, top: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         let theme = UiTheme::read(cx).clone();
-        let viewport = window.viewport_size();
+        let viewport = super::theme::primitives::window_content(window).size;
         let gap = theme.space(4.);
         let mut placed: Vec<(usize, ToastPlacement, Pixels, Pixels, Pixels)> = Vec::new();
         for (index, stack) in self.stacks.iter().enumerate() {
@@ -696,20 +696,20 @@ impl ToastState {
 }
 impl Render for ToastState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = window.viewport_size();
+        // Inside the window's content, not over a client-decorated
+        // window's shadow, where the frame would cut the toasts off.
+        let content = super::theme::primitives::window_content(window);
         // In tab order the top comes before the bottom, as on screen.
         let top = self.edge(true, window, cx);
         let bottom = self.edge(false, window, cx);
         gpui_kit::deferred(
-            gpui_kit::anchored()
-                .position(gpui_kit::point(px(0.), px(0.)))
-                .child(
-                    div()
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .children(top)
-                        .children(bottom),
-                ),
+            gpui_kit::anchored().position(content.origin).child(
+                div()
+                    .w(content.size.width)
+                    .h(content.size.height)
+                    .children(top)
+                    .children(bottom),
+            ),
         )
         .with_priority(20)
     }
