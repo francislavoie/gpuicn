@@ -26,8 +26,10 @@ use super::theme::{
     primitives::{dismiss, window_content},
 };
 use super::title_bar::{traffic_light_inset, window_drag_area};
+use super::tooltip::{AnchoredTooltip as _, text_tooltip};
 
-/// The largest zoom, as a multiple of the fitted size.
+/// How far one image zooms in past its fitted size at least, as a multiple
+/// of it (8×: a small picture goes to 800%).
 pub const MAX_ZOOM: f32 = 8.;
 const ZOOM_STEP: f32 = 1.25;
 /// The top bar's height, in spacing units.
@@ -39,9 +41,25 @@ const MARGIN_Y: Pixels = px(24.);
 /// How far the pointer may move between press and release for the press to
 /// still count as a click rather than a drag.
 const CLICK_SLOP: Pixels = px(4.);
-/// The smallest zoom of a strip, where 1 fits the widest image to the
-/// stage's width.
-pub const MIN_STRIP_ZOOM: f32 = 0.25;
+/// The smallest zoom of a strip, where 1 is the images' natural size. An
+/// image wider than the stage at this zoom still fits its width.
+pub const MIN_STRIP_ZOOM: f32 = 0.1;
+/// The largest zoom of a strip, where 1 is the images' natural size.
+pub const MAX_STRIP_ZOOM: f32 = 5.;
+/// The most a strip opens at: it fits the image it opens at to the stage's
+/// width, but no larger than this (a PDF viewer's "Automatic zoom").
+pub const STRIP_OPEN_MAX: f32 = 1.25;
+/// The zooms the buttons and keys step through, from wherever it is, as
+/// multiples of the natural size.
+const ZOOM_STEPS: [f32; 19] = [
+    0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3., 4., 5., 6., 8.,
+];
+/// The most one image zooms to, as a multiple of its natural size, unless
+/// [`MAX_ZOOM`] times its fitted size is more.
+pub const MAX_IMAGE_ZOOM: f32 = 5.;
+/// The natural width of a strip's image of unknown size, when no image's
+/// size is known: it is a square this wide.
+const UNKNOWN_SIDE: Pixels = px(800.);
 /// Space kept clear on each side of a strip fitted to the stage's width.
 const STRIP_MARGIN: Pixels = px(24.);
 /// Space between a strip's images, and above the first and below the last.
@@ -56,12 +74,18 @@ pub enum LightboxLayout {
     /// Right change images. The default.
     #[default]
     Single,
-    /// Every image in one column, as a document's pages, fitted to the
-    /// stage's width at zoom 1. The wheel and the trackpad scroll it;
-    /// Ctrl or Cmd with the wheel, the zoom buttons and `+` and `-` zoom,
-    /// keeping the place being read. Left and Right go to the top of the
-    /// previous and next image, Up and Down, Page Up and Page Down, Home and
-    /// End scroll, and "N of M" follows the image most in view.
+    /// Every image in one column, as a document's pages. Zoom 1 (100%) is
+    /// each image's natural size, as a PDF viewer's actual size, so images
+    /// of different sizes keep their proportions. It opens fitting the
+    /// widest image to the stage's width, but no larger than
+    /// [`STRIP_OPEN_MAX`], and keeps fitting it as the window resizes until
+    /// the reader zooms. The wheel and the trackpad scroll it; Ctrl or Cmd
+    /// with the wheel zooms smoothly at the pointer, and the zoom buttons
+    /// and `+` and `-` step through round zooms, keeping the place being
+    /// read. The percentage in the bar switches between 100% and the
+    /// stage's width, and `0` goes to 100%. Left and Right go to the top of
+    /// the previous and next image, Up and Down, Page Up and Page Down,
+    /// Home and End scroll, and "N of M" follows the image most in view.
     Strip,
 }
 
@@ -74,8 +98,10 @@ pub struct LightboxImage {
     pub name: SharedString,
     /// Secondary text, such as who posted it and when.
     pub caption: Option<SharedString>,
-    /// The image's natural size in pixels, when known. A known size keeps a
-    /// small image at that size instead of blowing it up to the window.
+    /// The image's natural size in pixels, when known: what 100% is (one
+    /// image pixel per logical pixel), and the most it is fitted at, so a
+    /// small image stays sharp. Without it, the decoded picture's size once
+    /// loaded.
     pub size: Option<Size<Pixels>>,
 }
 
@@ -114,6 +140,10 @@ pub enum LightboxEvent {
 pub struct LightboxState {
     images: Vec<LightboxImage>,
     index: usize,
+    /// A strip: the drawn size over the natural size. One image: the
+    /// drawn size over the fitted size, so 1 is fitted and more than 1 is
+    /// larger than the window allows; [`zoom`](Self::zoom) turns it into
+    /// the natural-size zoom.
     zoom: f32,
     pan: Point<Pixels>,
     drag: Option<Point<Pixels>>,
@@ -153,6 +183,24 @@ pub struct LightboxState {
     visible: std::ops::Range<usize>,
     /// Where the stage starts in the window, below the top bar.
     stage_origin: Point<Pixels>,
+    /// How a strip's zoom follows the stage.
+    strip_fit: StripFit,
+    /// The image a strip's fit is for: the one it opened at, or the one
+    /// shown when the reader last asked for a fit. One page much wider than
+    /// the rest doesn't shrink them all.
+    fit_to: usize,
+}
+
+/// How a strip's zoom follows the stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripFit {
+    /// The image it opened at fits the stage's width, up to [`STRIP_OPEN_MAX`]:
+    /// how a strip opens.
+    Open,
+    /// The image shown when asked fits the stage's width, however large.
+    Width,
+    /// The zoom the reader chose, whatever the stage.
+    Chosen,
 }
 
 /// The entries an application offers on a right-click on the image: it
@@ -193,6 +241,8 @@ impl LightboxState {
             shown: None,
             visible: 0..0,
             stage_origin: Point::default(),
+            strip_fit: StripFit::Open,
+            fit_to: 0,
         }
     }
 
@@ -205,6 +255,8 @@ impl LightboxState {
         }
         self.layout = layout;
         self.zoom = 1.;
+        self.strip_fit = StripFit::Open;
+        self.fit_to = self.index;
         self.pan = Point::default();
         self.scroll = px(0.);
         self.shown = None;
@@ -304,8 +356,14 @@ impl LightboxState {
         (at, ((scroll - (tops[at] - STRIP_GAP)) / span).clamp(0., 1.))
     }
 
-    /// Scrolls the strip back to the reader's place, as laid out now.
+    /// Scrolls the strip back to the reader's place, as laid out now: at
+    /// a zoom that follows the stage, the zoom for this stage first.
     fn scroll_to_place(&mut self) {
+        self.zoom = match self.strip_fit {
+            StripFit::Open => self.width_zoom().min(STRIP_OPEN_MAX),
+            StripFit::Width => self.width_zoom(),
+            StripFit::Chosen => self.zoom,
+        };
         let sizes = self.strip_sizes();
         let (tops, _) = Self::strip_tops(&sizes);
         let (at, fraction) = self.place;
@@ -315,28 +373,54 @@ impl LightboxState {
         self.laid_out = self.stage;
     }
 
-    /// Each image's size in a strip at the current zoom: the widest fills
-    /// the stage's width inside its margin at zoom 1, and the others keep
-    /// their size relative to it. An image of unknown size is square.
+    /// Each image's size in a strip at the current zoom: its natural size
+    /// times the zoom. An image of unknown size is a square as wide as the
+    /// widest image, or [`UNKNOWN_SIDE`] when no size is known.
     fn strip_sizes(&self) -> Vec<Size<Pixels>> {
-        let area = (self.stage.x - STRIP_MARGIN * 2.).max(px(1.));
+        let widest = self.widest_natural();
+        let zoom = self.zoom;
+        self.images
+            .iter()
+            .map(|image| {
+                let natural = image.size.unwrap_or(size(widest, widest));
+                size(natural.width * zoom, natural.height * zoom)
+            })
+            .collect()
+    }
+
+    /// The widest natural width of a strip's images, or [`UNKNOWN_SIDE`]
+    /// when no size is known.
+    fn widest_natural(&self) -> Pixels {
         let widest = self
             .images
             .iter()
             .filter_map(|image| image.size)
             .map(|natural| natural.width)
             .fold(px(0.), |a, b| a.max(b));
-        // With no size known at all, everything is as wide as the stage.
-        let widest = if widest > px(0.) { widest } else { area };
-        let natural = |image: &LightboxImage| image.size.unwrap_or(size(widest, widest));
-        let scale = area / widest * self.zoom;
-        self.images
-            .iter()
-            .map(|image| {
-                let natural = natural(image);
-                size(natural.width * scale, natural.height * scale)
-            })
-            .collect()
+        if widest > px(0.) {
+            widest
+        } else {
+            UNKNOWN_SIDE
+        }
+    }
+
+    /// The zoom at which the image a strip's fit is for fills the stage's
+    /// width inside its margin.
+    fn width_zoom(&self) -> f32 {
+        let width = self
+            .images
+            .get(self.fit_to)
+            .and_then(|image| image.size)
+            .map(|natural| natural.width)
+            .filter(|width| *width > px(0.));
+        self.zoom_for_width(width.unwrap_or_else(|| self.widest_natural()))
+    }
+
+    /// The zoom at which an image `natural` wide fills the stage's width
+    /// inside a strip's margin.
+    fn zoom_for_width(&self, natural: Pixels) -> f32 {
+        let area = (self.stage.x - STRIP_MARGIN * 2.).max(px(1.));
+        area / natural
     }
 
     /// Where each image of a strip starts, from the strip's top, and the
@@ -418,8 +502,14 @@ impl LightboxState {
 
     /// Zooms a strip to `zoom`, keeping the point of the image under
     /// `anchor` (in the stage) where it is.
+    /// The reader's zoom from then on, whatever the stage.
     fn zoom_strip_at(&mut self, zoom: f32, anchor: Point<Pixels>, cx: &mut Context<Self>) {
-        let zoom = zoom.clamp(MIN_STRIP_ZOOM, MAX_ZOOM);
+        // Fitting the stage's width is always in range, for the image the
+        // fit is for and for the widest, however wide or narrow they are.
+        let fit = self.width_zoom();
+        let least = self.zoom_for_width(self.widest_natural()).min(fit);
+        let zoom = zoom.clamp(MIN_STRIP_ZOOM.min(least), MAX_STRIP_ZOOM.max(fit));
+        self.strip_fit = StripFit::Chosen;
         let sizes = self.strip_sizes();
         let (tops, _) = Self::strip_tops(&sizes);
         let y = self.scroll + anchor.y;
@@ -462,7 +552,8 @@ impl LightboxState {
         self.images = images.into_iter().collect();
         if self.strip() {
             // Another document starts over, as a single image does.
-            self.zoom = 1.;
+            self.strip_fit = StripFit::Open;
+            self.fit_to = index.min(self.images.len().saturating_sub(1));
             self.pan = Point::default();
         }
         self.show(index, cx);
@@ -574,40 +665,142 @@ impl LightboxState {
         }
     }
 
-    /// The zoom, where 1 fits the image to the window.
+    /// The zoom: the drawn size over the natural size, so 1 (100%) is one
+    /// image pixel to one logical pixel, as in a browser. A large picture
+    /// fitted to the window is below 1; a small one fits at 1. For an image
+    /// whose size isn't known yet (not given, and not decoded), it is the
+    /// drawn size over the fitted size until it is.
     pub fn zoom(&self) -> f32 {
-        self.zoom
+        if self.strip() {
+            return self.zoom;
+        }
+        self.zoom * self.fit_scale().unwrap_or(1.)
     }
 
-    /// Sets the zoom, from 1 (fitted) to `MAX_ZOOM`; a strip goes down to
-    /// [`MIN_STRIP_ZOOM`] and keeps the middle of the stage in place.
+    /// The zoom, when the size it is measured against is known: what the
+    /// bar shows.
+    fn known_zoom(&self) -> Option<f32> {
+        if self.strip() {
+            return Some(self.zoom);
+        }
+        self.fit_scale().map(|scale| self.zoom * scale)
+    }
+
+    /// One image's fitted size over its natural size, when that is known:
+    /// 1 for a picture that fits, less for one shrunk to the window.
+    fn fit_scale(&self) -> Option<f32> {
+        let natural = self.current()?.size?;
+        Some(self.fit.x / natural.width.max(px(1.)))
+    }
+
+    /// Sets the zoom, as a multiple of the natural size (see
+    /// [`zoom`](Self::zoom)). One image: from its fitted size up to
+    /// [`MAX_IMAGE_ZOOM`], or [`MAX_ZOOM`] times its fitted size if more,
+    /// keeping the middle in place. A strip: from [`MIN_STRIP_ZOOM`] to
+    /// [`MAX_STRIP_ZOOM`] (or as far as fitting the stage's width needs),
+    /// keeping the middle of the stage in place. Either stays at that zoom
+    /// as the window resizes.
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         if self.strip() {
             let center = self.stage_center();
             return self.zoom_strip_at(zoom, center, cx);
         }
+        let relative = zoom / self.fit_scale().unwrap_or(1.);
+        self.set_fitted_zoom(relative, cx);
+    }
+
+    /// Sets one image's zoom as a multiple of its fitted size, from 1 to
+    /// as far as [`set_zoom`](Self::set_zoom) goes.
+    fn set_fitted_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         let previous = self.zoom;
-        self.zoom = zoom.clamp(1., MAX_ZOOM);
+        self.zoom = zoom.clamp(1., self.max_fitted_zoom());
         // Keep the same point of the image at the center.
         self.pan *= self.zoom / previous;
         self.clamp_pan();
         cx.notify();
     }
 
-    /// Zooms in one step.
+    /// How far one image zooms in, as a multiple of its fitted size.
+    fn max_fitted_zoom(&self) -> f32 {
+        match self.fit_scale() {
+            Some(scale) => (MAX_IMAGE_ZOOM / scale.max(1e-3)).max(MAX_ZOOM),
+            None => MAX_ZOOM,
+        }
+    }
+
+    /// Zooms in one step, to the next round zoom (110%, 125%, 150%…) above
+    /// where it is; an image of unknown size by a quarter.
     pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
-        self.set_zoom(self.zoom * ZOOM_STEP, cx);
+        if let Some(zoom) = self.known_zoom() {
+            let next = ZOOM_STEPS.iter().copied().find(|step| *step > zoom * 1.001);
+            return self.set_zoom(next.unwrap_or(zoom), cx);
+        }
+        self.set_fitted_zoom(self.zoom * ZOOM_STEP, cx);
     }
 
-    /// Zooms out one step.
+    /// Zooms out one step, to the next round zoom below where it is, and
+    /// no smaller than an image's fitted size.
     pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
-        self.set_zoom(self.zoom / ZOOM_STEP, cx);
+        if let Some(zoom) = self.known_zoom() {
+            let next = ZOOM_STEPS
+                .iter()
+                .rev()
+                .copied()
+                .find(|step| *step < zoom / 1.001);
+            return self.set_zoom(next.unwrap_or(zoom), cx);
+        }
+        self.set_fitted_zoom(self.zoom / ZOOM_STEP, cx);
     }
 
-    /// Fits the image to the window again; a strip to the stage's width.
+    /// Shows the images at their natural size: zoom 1, 100%. One image
+    /// already fitted at 100% or less stays fitted.
+    pub fn actual_size(&mut self, cx: &mut Context<Self>) {
+        self.set_zoom(1., cx);
+    }
+
+    /// Fits the image a strip shows to the stage's width, however large,
+    /// and keeps fitting it as the window resizes until the reader zooms.
+    pub fn fit_width(&mut self, cx: &mut Context<Self>) {
+        self.fit_to = self.index;
+        let (fit, center) = (self.width_zoom(), self.stage_center());
+        self.zoom_strip_at(fit, center, cx);
+        self.strip_fit = StripFit::Width;
+    }
+
+    /// What the percentage does: at 100% it fits a strip to the stage's
+    /// width and one image to the window, and anywhere else it goes to
+    /// 100%.
+    pub fn toggle_actual_size(&mut self, cx: &mut Context<Self>) {
+        match (self.at_actual_size(), self.strip()) {
+            (true, true) => self.fit_width(cx),
+            (true, false) => self.reset_zoom(cx),
+            (false, _) => self.actual_size(cx),
+        }
+    }
+
+    /// Whether the images show at their natural size, as the percentage
+    /// rounds it.
+    fn at_actual_size(&self) -> bool {
+        self.known_zoom()
+            .is_some_and(|zoom| (zoom - 1.).abs() < 0.005)
+    }
+
+    /// Whether one image fits the window smaller than its natural size, so
+    /// fitted and 100% are two different zooms to go between.
+    fn shrunk_to_fit(&self) -> bool {
+        self.fit_scale().is_some_and(|scale| scale < 0.995)
+    }
+
+    /// Fits the image to the window again; a strip goes back to how it
+    /// opened, fitting the image shown to the stage's width up to
+    /// [`STRIP_OPEN_MAX`].
     pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
         if self.strip() {
-            return self.set_zoom(1., cx);
+            self.fit_to = self.index;
+            let (open, center) = (self.width_zoom().min(STRIP_OPEN_MAX), self.stage_center());
+            self.zoom_strip_at(open, center, cx);
+            self.strip_fit = StripFit::Open;
+            return;
         }
         self.zoom = 1.;
         self.pan = Point::default();
@@ -740,7 +933,7 @@ impl LightboxState {
                 ("end", _) => self.scroll_by(Pixels::MAX, cx),
                 ("+" | "=", _) => self.zoom_in(cx),
                 ("-", false) => self.zoom_out(cx),
-                ("0", false) => self.reset_zoom(cx),
+                ("0", false) => self.actual_size(cx),
                 _ => return false,
             }
             return true;
@@ -754,7 +947,7 @@ impl LightboxState {
             ("left" | "right", false) => self.next(cx),
             ("+" | "=", _) => self.zoom_in(cx),
             ("-", false) => self.zoom_out(cx),
-            ("0", false) => self.reset_zoom(cx),
+            ("0", false) => self.actual_size(cx),
             _ => return false,
         }
         true
@@ -842,7 +1035,27 @@ impl Render for LightboxState {
             }
             self.sync_strip(cx);
         } else {
-            self.fit = self.fitted();
+            // An image of unknown size takes its decoded picture's, once
+            // loaded: its fit, and the zoom measured against it.
+            if let Some(image) = self.images.get_mut(self.index)
+                && image.size.is_none()
+            {
+                image.size = decoded_size(&image.source, window, cx);
+            }
+            // Fitted, an image stays fitted to the window's new size;
+            // zoomed, it keeps its percentage.
+            let chosen = (self.zoom > 1.).then(|| self.known_zoom()).flatten();
+            let fit = self.fitted();
+            if fit != self.fit {
+                let previous = self.zoom;
+                self.fit = fit;
+                if let Some(zoom) = chosen
+                    && let Some(scale) = self.fit_scale()
+                {
+                    self.zoom = (zoom / scale).clamp(1., self.max_fitted_zoom());
+                    self.pan *= self.zoom / previous;
+                }
+            }
             self.clamp_pan();
         }
         let strip_pages = strip.then(|| self.render_strip(cx));
@@ -950,7 +1163,7 @@ impl Render for LightboxState {
                     let zooms = |delta: Pixels| (1. + f32::from(delta) * 0.004).clamp(0.5, 2.);
                     if !this.strip() {
                         let delta = event.delta.pixel_delta(px(16.)).y;
-                        return this.set_zoom(this.zoom * zooms(delta), cx);
+                        return this.set_fitted_zoom(this.zoom * zooms(delta), cx);
                     }
                     // A strip scrolls as any document does; Ctrl or Cmd
                     // with the wheel zooms at the pointer.
@@ -981,12 +1194,16 @@ impl Render for LightboxState {
                         }
                         return;
                     }
-                    // Double-click toggles between fitted and 2×.
+                    // Double-click goes between fitted and 100% for a
+                    // picture shrunk to fit, and between fitted and 2×
+                    // for one that fits.
                     if event.click_count() == 2 && !this.strip() {
                         if this.zoom > 1. {
                             this.reset_zoom(cx);
+                        } else if this.shrunk_to_fit() {
+                            this.actual_size(cx);
                         } else {
-                            this.set_zoom(2., cx);
+                            this.set_fitted_zoom(2., cx);
                         }
                     }
                 }),
@@ -1061,6 +1278,96 @@ impl Render for LightboxState {
     }
 }
 
+/// The size of an image's decoded picture, in image pixels, once it is
+/// loaded: what an image given no size is measured against.
+fn decoded_size(source: &ImageSource, window: &mut Window, cx: &mut App) -> Option<Size<Pixels>> {
+    let data = match source {
+        ImageSource::Render(data) => data.clone(),
+        ImageSource::Resource(resource) => window
+            .use_asset::<gpui_kit::ImgResourceLoader>(resource, cx)?
+            .ok()?,
+        ImageSource::Custom(load) => load(window, cx)?.ok()?,
+        // Decoded inside GPUI, out of reach: shown fitted, with no
+        // percentage.
+        ImageSource::Image(_) => return None,
+    };
+    let pixels = data.size(0);
+    (pixels.width.0 > 0 && pixels.height.0 > 0)
+        .then(|| size(px(pixels.width.0 as f32), px(pixels.height.0 as f32)))
+}
+
+/// What the zoom percentage in the bar switches to.
+#[derive(Clone, Copy)]
+enum ZoomToggle {
+    /// Nothing: one image that fits at 100% or less. It is a status.
+    None,
+    /// A strip, between 100% and the stage's width; whether it is at 100%.
+    Width(bool),
+    /// One image shrunk to fit, between fitted and 100%; whether at 100%.
+    Window(bool),
+}
+
+/// The zoom in the bar: its percentage, as a status, or a button that
+/// switches between 100% and fitting (see [`ZoomToggle`]). An image whose
+/// size isn't known yet shows no percentage rather than a wrong one.
+fn zoom_label(
+    id: ElementId,
+    zoom: Option<f32>,
+    toggle: ZoomToggle,
+    state: &Entity<LightboxState>,
+    theme: &UiTheme,
+    cx: &App,
+) -> AnyElement {
+    let Some(zoom) = zoom else {
+        return div().w(theme.space(12.)).into_any_element();
+    };
+    let percent = (zoom * 100.).round() as u32;
+    let (name, tip) = match toggle {
+        ZoomToggle::None => {
+            return div()
+                .id(id)
+                .role(Role::Status)
+                .aria_label(locale::text(cx, UiText::Zoom(percent)))
+                .w(theme.space(12.))
+                .text_center()
+                .text_size(theme.text(13.))
+                .child(format!("{percent}%"))
+                .into_any_element();
+        }
+        ZoomToggle::Width(true) => (UiText::ZoomFitWidth(percent), UiText::FitWidth),
+        ZoomToggle::Window(true) => (UiText::ZoomFitWindow(percent), UiText::FitWindow),
+        ZoomToggle::Width(false) | ZoomToggle::Window(false) => {
+            (UiText::ZoomActualSize(percent), UiText::ActualSize)
+        }
+    };
+    let tip = locale::text(cx, tip);
+    let state = state.clone();
+    div()
+        .flex_none()
+        .anchored_tooltip(move |_, cx| text_tooltip(tip.clone(), cx))
+        .child(
+            Button::new(id)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .aria_label(locale::text(cx, name))
+                .style_with({
+                    let width = theme.space(14.);
+                    let size = theme.text(13.);
+                    move |base| {
+                        base.min_w(width)
+                            .justify_center()
+                            .text_size(size)
+                            .text_color(hsla(0., 0., 1., 1.))
+                    }
+                })
+                .child(format!("{percent}%"))
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |state, cx| state.toggle_actual_size(cx))
+                }),
+        )
+        .into_any_element()
+}
+
 /// A full-window lightbox opened and closed with `handle`.
 ///
 /// Keep it mounted while closed, like `dialog`. Toolbar `actions` render
@@ -1111,9 +1418,23 @@ pub fn lightbox(
     let close = handle.clone();
     let escape = handle.clone();
     state.update(cx, |state, _| state.dialog = Some(handle.clone()));
-    let (current, count, zoom) = {
+    let (current, count, zoom, toggle) = {
         let state = state.read(cx);
-        (state.current().cloned(), state.images().len(), state.zoom())
+        let actual = state.at_actual_size();
+        let toggle = if state.strip() {
+            ZoomToggle::Width(actual)
+        } else if state.shrunk_to_fit() || !actual {
+            // One that fits at 100% has somewhere to go once it is zoomed.
+            ZoomToggle::Window(actual)
+        } else {
+            ZoomToggle::None
+        };
+        (
+            state.current().cloned(),
+            state.images().len(),
+            state.known_zoom(),
+            toggle,
+        )
     };
     let white = hsla(0., 0., 1., 1.);
     let dim = hsla(0., 0., 1., 0.7);
@@ -1124,7 +1445,6 @@ pub fn lightbox(
             .aria_label(label)
             .child(lucide(icon).size(theme.space(4.5)).text_color(white))
     };
-    let zoom_status = locale::text(cx, UiText::Zoom((zoom * 100.).round() as u32));
     let zoom_out_label = locale::text(cx, UiText::ZoomOut);
     let zoom_in_label = locale::text(cx, UiText::ZoomIn);
     let close_label = locale::text(cx, UiText::Close);
@@ -1187,16 +1507,14 @@ pub fn lightbox(
             )
             .on_click(move |_, _, cx| zoom_out.update(cx, |state, cx| state.zoom_out(cx))),
         )
-        .child(
-            div()
-                .id((id.clone(), "zoom"))
-                .role(Role::Status)
-                .aria_label(zoom_status)
-                .w(theme.space(12.))
-                .text_center()
-                .text_size(theme.text(13.))
-                .child(format!("{}%", (zoom * 100.).round() as i32)),
-        )
+        .child(zoom_label(
+            (id.clone(), "zoom").into(),
+            zoom,
+            toggle,
+            state,
+            &theme,
+            cx,
+        ))
         .child(
             icon_button(
                 (id.clone(), "zoom-in").into(),
@@ -1599,7 +1917,7 @@ mod tests {
         double_click(cx, "Previous image");
         assert_eq!(read(cx), (0, 1.), "Previous twice, and no zoom");
         double_click(cx, "Zoom in");
-        assert_eq!(read(cx), (0, 1.25 * 1.25), "Zoom in twice");
+        assert_eq!(read(cx), (0, 1.25), "Zoom in twice: 110%, then 125%");
         double_click(cx, "Zoom out");
         assert_eq!(read(cx), (0, 1.), "Zoom out twice");
         assert!(
@@ -1672,7 +1990,8 @@ mod tests {
         let read = |cx: &mut gpui_kit::VisualTestContext| {
             state.read_with(cx, |state, _| (state.scroll(), state.zoom(), state.index()))
         };
-        assert_eq!(read(cx), (px(0.), 1., 0));
+        // A wide test window: the strip opens at its most, 125%.
+        assert_eq!(read(cx), (px(0.), super::STRIP_OPEN_MAX, 0));
         let page = state.read_with(cx, |state, _| state.drawn_size(0).unwrap().height);
         wheel(
             cx,
@@ -1681,14 +2000,14 @@ mod tests {
         );
         assert_eq!(
             read(cx),
-            (px(40.), 1., 0),
+            (px(40.), super::STRIP_OPEN_MAX, 0),
             "a trackpad's 40 px scroll 40 px"
         );
         let line = cx.update(|window, _| window.line_height());
         wheel(cx, ScrollDelta::Lines(point(0., -1.)), Modifiers::none());
         assert_eq!(
             read(cx),
-            (px(40.) + line, 1., 0),
+            (px(40.) + line, super::STRIP_OPEN_MAX, 0),
             "a wheel's line scrolls a line"
         );
         assert!(line < page / 4., "a line is far less than a page");
@@ -1723,13 +2042,21 @@ mod tests {
             })
         };
         let before = under(cx);
+        let opened = state.read_with(cx, |state, _| state.zoom());
         wheel(
             cx,
-            ScrollDelta::Pixels(point(px(0.), px(50.))),
+            ScrollDelta::Pixels(point(px(0.), px(40.))),
             Modifiers::control(),
         );
         let zoom = state.read_with(cx, |state, _| state.zoom());
-        assert!(zoom > 1., "Ctrl and the wheel zoom in, to {zoom}");
+        assert!(zoom > opened, "Ctrl and the wheel zoom in, to {zoom}");
+        // Smoothly: not to one of the buttons' round steps.
+        assert!(
+            !super::ZOOM_STEPS
+                .iter()
+                .any(|step| (step - zoom).abs() < 0.001),
+            "{zoom}"
+        );
         let after = under(cx);
         assert_eq!(before.0, after.0, "the same page stays under the pointer");
         assert!((before.1 - after.1).abs() < 0.01, "at the same place on it");
@@ -2008,6 +2335,450 @@ mod tests {
         });
     }
 
+    /// One image at a time, open over `images` in a window `width` by
+    /// `height`.
+    fn open_single(
+        cx: &mut TestAppContext,
+        images: Vec<LightboxImage>,
+        width: f32,
+        height: f32,
+    ) -> (
+        gpui_kit::Entity<LightboxState>,
+        &mut gpui_kit::VisualTestContext,
+    ) {
+        let (state, cx) = open_picture(cx, |_| {});
+        state.update(cx, |state, cx| state.set_images(images, 0, cx));
+        resize(cx, width, height);
+        (state, cx)
+    }
+
+    /// A decoded picture of `width` by `height`, given to the viewer with
+    /// no size, as a linked image is.
+    fn decoded(width: u32, height: u32) -> LightboxImage {
+        let frame = image::Frame::new(image::RgbaImage::new(width, height));
+        let render = std::sync::Arc::new(gpui_kit::RenderImage::new([frame]));
+        LightboxImage::new(gpui_kit::ImageSource::Render(render), "linked.png")
+    }
+
+    fn redraw(cx: &mut gpui_kit::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    fn click_label(cx: &mut gpui_kit::VisualTestContext, label: &str) {
+        use gpui_kit::test::TestQueryExt as _;
+        let at = cx.update(|window, _| window.find_by_label(label).bounds().center());
+        cx.simulate_click(at, gpui_kit::Modifiers::none());
+        redraw(cx);
+    }
+
+    fn has_label(cx: &mut gpui_kit::VisualTestContext, label: &str) -> bool {
+        use gpui_kit::test::TestQueryExt as _;
+        cx.update(|window, _| window.try_find_by_label(label).is_some())
+    }
+
+    /// The stage of a window `width` by `height`, and the fitted scale of
+    /// a picture `natural` in it, inside the margins.
+    fn fit_scale(
+        cx: &mut gpui_kit::VisualTestContext,
+        width: f32,
+        height: f32,
+        natural: (f32, f32),
+    ) -> f32 {
+        let bar = f32::from(cx.update(|_, cx| super::UiTheme::read(cx).space(super::BAR)));
+        let area = (
+            width - f32::from(super::MARGIN_X) * 2.,
+            height - bar - f32::from(super::MARGIN_Y) * 2.,
+        );
+        (area.0 / natural.0).min(area.1 / natural.1).min(1.)
+    }
+
+    /// A large photo shrunk to the window says its real percentage, and
+    /// its percentage, double-click and `0` go between fitted and 100%.
+    /// Larger than its fit it pans, at any percentage; at its fit it
+    /// doesn't.
+    #[gpui_kit::test]
+    fn a_large_photo_says_its_real_percentage(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton};
+        let photo = LightboxImage::new("photo.jpg", "photo.jpg").dimensions(4000, 3000);
+        let (state, cx) = open_single(cx, vec![photo], 1200., 800.);
+        let fit = fit_scale(cx, 1200., 800., (4000., 3000.));
+        let zoom =
+            |cx: &mut gpui_kit::VisualTestContext| state.read_with(cx, |state, _| state.zoom());
+        assert!((zoom(cx) - fit).abs() < 1e-4, "{} {fit}", zoom(cx));
+        let percent = (fit * 100.).round() as u32;
+        click_label(cx, &format!("Zoom {percent}%, show at actual size"));
+        assert_eq!(zoom(cx), 1.);
+        let drawn = state.read_with(cx, |state, _| state.drawn_size(0)).unwrap();
+        assert!(
+            (drawn.width - px(4000.)).abs() < px(0.01)
+                && (drawn.height - px(3000.)).abs() < px(0.01),
+            "one picture pixel per logical pixel: {drawn:?}"
+        );
+        click_label(cx, "Zoom 100%, fit to window");
+        assert!((zoom(cx) - fit).abs() < 1e-4);
+
+        // At 60% it is larger than its fit (about 20%), so it pans.
+        state.update(cx, |state, cx| state.set_zoom(0.6, cx));
+        state.update(cx, |state, cx| state.pan_by(point(px(50.), px(0.)), cx));
+        assert_eq!(state.read_with(cx, |state, _| state.pan().x), px(50.));
+        state.update(cx, |state, cx| state.reset_zoom(cx));
+        state.update(cx, |state, cx| state.pan_by(point(px(50.), px(0.)), cx));
+        assert_eq!(
+            state.read_with(cx, |state, _| state.pan()),
+            Point::default()
+        );
+
+        // A double-click on the picture: 100%, then fitted again.
+        let middle = cx.update(|window, _| {
+            let size = window.viewport_size();
+            point(size.width / 2., size.height / 2.)
+        });
+        let double = |cx: &mut gpui_kit::VisualTestContext| {
+            for click_count in [1, 2] {
+                cx.simulate_event(gpui_kit::MouseDownEvent {
+                    position: middle,
+                    modifiers: Modifiers::none(),
+                    button: MouseButton::Left,
+                    click_count,
+                    first_mouse: false,
+                });
+                cx.simulate_event(gpui_kit::MouseUpEvent {
+                    position: middle,
+                    modifiers: Modifiers::none(),
+                    button: MouseButton::Left,
+                    click_count,
+                });
+            }
+            redraw(cx);
+        };
+        double(cx);
+        assert_eq!(zoom(cx), 1., "a double-click shows it at 100%");
+        double(cx);
+        assert!((zoom(cx) - fit).abs() < 1e-4, "and another fits it again");
+        double(cx);
+        cx.simulate_keystrokes("+");
+        assert_eq!(zoom(cx), 1.1);
+        cx.simulate_keystrokes("0");
+        assert_eq!(zoom(cx), 1., "0 is 100%, as in a strip");
+        cx.simulate_keystrokes("- - - - - - - - - -");
+        assert!((zoom(cx) - fit).abs() < 1e-4, "never below its fit");
+        // Up to 500% of its natural size.
+        for _ in 0..30 {
+            cx.simulate_keystrokes("+");
+        }
+        assert_eq!(zoom(cx), super::MAX_IMAGE_ZOOM);
+    }
+
+    /// A small icon fits at 100%: its percentage is a status, not a button
+    /// (fitted and 100% are the same), a double-click goes to 2×, and it
+    /// zooms to 800% as before.
+    #[gpui_kit::test]
+    fn a_small_icon_fits_at_100_percent(cx: &mut TestAppContext) {
+        let icon = LightboxImage::new("icon.png", "icon.png").dimensions(64, 64);
+        let (state, cx) = open_single(cx, vec![icon], 1200., 800.);
+        let zoom =
+            |cx: &mut gpui_kit::VisualTestContext| state.read_with(cx, |state, _| state.zoom());
+        assert_eq!(zoom(cx), 1.);
+        assert!(!state.read_with(cx, |state, _| state.shrunk_to_fit()));
+        assert!(!has_label(cx, "Zoom 100%, fit to window"));
+        assert!(!has_label(cx, "Zoom 100%, show at actual size"));
+        cx.simulate_keystrokes("-");
+        assert_eq!(zoom(cx), 1., "nothing below its fit");
+        for _ in 0..30 {
+            cx.simulate_keystrokes("+");
+        }
+        assert_eq!(zoom(cx), super::MAX_ZOOM, "8× its fitted size");
+        cx.simulate_keystrokes("0");
+        assert_eq!(zoom(cx), 1.);
+        // Zoomed, its percentage goes back to 100%, and is a status again.
+        cx.simulate_keystrokes("+ + +");
+        redraw(cx);
+        click_label(cx, "Zoom 150%, show at actual size");
+        assert_eq!(zoom(cx), 1.);
+        redraw(cx);
+        assert!(!has_label(cx, "Zoom 100%, fit to window"));
+    }
+
+    /// A tall picture fits by its height, and steps from there.
+    #[gpui_kit::test]
+    fn a_tall_picture_fits_by_its_height(cx: &mut TestAppContext) {
+        let tall = LightboxImage::new("tall.png", "tall.png").dimensions(600, 3000);
+        let (state, cx) = open_single(cx, vec![tall], 1200., 800.);
+        let fit = fit_scale(cx, 1200., 800., (600., 3000.));
+        let zoom =
+            |cx: &mut gpui_kit::VisualTestContext| state.read_with(cx, |state, _| state.zoom());
+        assert!((zoom(cx) - fit).abs() < 1e-4);
+        let next = super::ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|step| *step > fit * 1.001)
+            .unwrap();
+        cx.simulate_keystrokes("+");
+        assert_eq!(zoom(cx), next);
+    }
+
+    /// Fitted, a picture stays fitted as the window resizes; zoomed, it
+    /// keeps its percentage.
+    #[gpui_kit::test]
+    fn resizing_keeps_fitted_fitted_and_zoomed_at_its_percentage(cx: &mut TestAppContext) {
+        let photo = LightboxImage::new("photo.jpg", "photo.jpg").dimensions(4000, 3000);
+        let (state, cx) = open_single(cx, vec![photo], 1200., 800.);
+        let zoom =
+            |cx: &mut gpui_kit::VisualTestContext| state.read_with(cx, |state, _| state.zoom());
+        resize(cx, 2560., 1380.);
+        let fit = fit_scale(cx, 2560., 1380., (4000., 3000.));
+        assert!((zoom(cx) - fit).abs() < 1e-4, "{} {fit}", zoom(cx));
+        state.update(cx, |state, cx| state.set_zoom(0.75, cx));
+        resize(cx, 1200., 800.);
+        assert!((zoom(cx) - 0.75).abs() < 1e-4, "{}", zoom(cx));
+        assert!(has_label(cx, "Zoom 75%, show at actual size"));
+    }
+
+    /// An image given no size takes its decoded picture's: it fits at that
+    /// size, not stretched to the window, and says 100%. One not decoded
+    /// shows no percentage rather than a wrong one.
+    #[gpui_kit::test]
+    fn an_image_of_unknown_size_takes_its_decoded_size(cx: &mut TestAppContext) {
+        let (state, cx) = open_single(cx, vec![decoded(300, 200)], 1200., 800.);
+        redraw(cx);
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.zoom(), 1.);
+            assert_eq!(
+                state.drawn_size(0),
+                Some(gpui_kit::size(px(300.), px(200.)))
+            );
+        });
+        assert_eq!(state.read_with(cx, |state, _| state.known_zoom()), Some(1.));
+        state.update(cx, |state, cx| {
+            state.set_images([LightboxImage::new("missing.png", "missing.png")], 0, cx)
+        });
+        redraw(cx);
+        assert_eq!(
+            state.read_with(cx, |state, _| state.known_zoom()),
+            None,
+            "no percentage for an unknown size"
+        );
+    }
+
+    /// Swapping the full-size picture in for its preview keeps what is on
+    /// screen, and the percentage comes from the size given.
+    #[gpui_kit::test]
+    fn replacing_a_preview_keeps_the_zoom_and_place(cx: &mut TestAppContext) {
+        let photo = LightboxImage::new("preview.jpg", "photo.jpg").dimensions(4000, 3000);
+        let (state, cx) = open_single(cx, vec![photo], 1200., 800.);
+        state.update(cx, |state, cx| state.set_zoom(0.5, cx));
+        state.update(cx, |state, cx| state.pan_by(point(px(120.), px(-40.)), cx));
+        let before = state.read_with(cx, |state, _| (state.zoom(), state.pan()));
+        state.update(cx, |state, cx| {
+            state.replace_images(
+                [LightboxImage::new("original.jpg", "photo.jpg").dimensions(4000, 3000)],
+                cx,
+            )
+        });
+        redraw(cx);
+        assert_eq!(
+            state.read_with(cx, |state, _| (state.zoom(), state.pan())),
+            before
+        );
+    }
+
+    /// A strip opened in a window `width` wide and 800 high, over `pages`.
+    fn open_strip_in(
+        cx: &mut TestAppContext,
+        width: f32,
+        pages: Vec<LightboxImage>,
+    ) -> (
+        gpui_kit::Entity<LightboxState>,
+        &mut gpui_kit::VisualTestContext,
+    ) {
+        let (state, cx) = open_strip(cx, 1);
+        state.update(cx, |state, cx| state.set_images(pages, 0, cx));
+        resize(cx, width, 800.);
+        (state, cx)
+    }
+
+    fn resize(cx: &mut gpui_kit::VisualTestContext, width: f32, height: f32) {
+        cx.simulate_resize(gpui_kit::size(px(width), px(height)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// The zoom at which one of a strip's images, `widest` pixels wide,
+    /// fills a stage `width` wide inside its margins.
+    fn width_zoom(width: f32, widest: f32) -> f32 {
+        (width - f32::from(super::STRIP_MARGIN) * 2.) / widest
+    }
+
+    /// In a strip, 100% is each image's natural size, whatever the window,
+    /// so pages of different sizes keep their real proportions.
+    #[gpui_kit::test]
+    fn at_100_percent_a_strips_images_are_their_natural_size(cx: &mut TestAppContext) {
+        let mut pages = letter_pages(2);
+        pages.push(LightboxImage::new("wide.png", "notes.pdf").dimensions(1056, 816));
+        let (state, cx) = open_strip_in(cx, 2560., pages);
+        state.update(cx, |state, cx| state.set_zoom(1., cx));
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                state.drawn_size(0),
+                Some(gpui_kit::size(px(816.), px(1056.)))
+            );
+            assert_eq!(
+                state.drawn_size(2),
+                Some(gpui_kit::size(px(1056.), px(816.)))
+            );
+        });
+        state.update(cx, |state, cx| state.set_zoom(2., cx));
+        resize(cx, 1200., 800.);
+        state.read_with(cx, |state, _| {
+            assert_eq!(
+                state.zoom(),
+                2.,
+                "the reader's zoom stays as the window resizes"
+            );
+            assert_eq!(
+                state.drawn_size(0),
+                Some(gpui_kit::size(px(1632.), px(2112.)))
+            );
+        });
+    }
+
+    /// A strip opens fitting its first page to the stage's width, but
+    /// no larger than 125%, and keeps fitting it as the window resizes
+    /// until the reader zooms.
+    #[gpui_kit::test]
+    fn a_strip_opens_fitted_to_the_width_up_to_125_percent(cx: &mut TestAppContext) {
+        let (state, cx) = open_strip_in(cx, 700., letter_pages(3));
+        let zoom =
+            |cx: &mut gpui_kit::VisualTestContext| state.read_with(cx, |state, _| state.zoom());
+        let narrow = width_zoom(700., 816.);
+        assert!((zoom(cx) - narrow).abs() < 1e-4, "{} {narrow}", zoom(cx));
+        resize(cx, 2560., 1380.);
+        assert_eq!(zoom(cx), super::STRIP_OPEN_MAX, "never larger than 125%");
+        resize(cx, 900., 800.);
+        assert!((zoom(cx) - width_zoom(900., 816.)).abs() < 1e-4);
+        state.update(cx, |state, cx| state.zoom_in(cx));
+        let chosen = zoom(cx);
+        resize(cx, 1400., 800.);
+        assert_eq!(zoom(cx), chosen, "once zoomed, the zoom stays");
+        // Back to how it opened, and following the window again.
+        state.update(cx, |state, cx| state.reset_zoom(cx));
+        resize(cx, 1000., 800.);
+        assert!((zoom(cx) - width_zoom(1000., 816.)).abs() < 1e-4);
+    }
+
+    /// One page much wider than the rest doesn't shrink the others: a strip
+    /// opens fitting the page it opens at, and the percentage fits the page
+    /// shown.
+    #[gpui_kit::test]
+    fn a_wide_page_among_others_leaves_their_fit_alone(cx: &mut TestAppContext) {
+        let mut pages = letter_pages(2);
+        pages.push(LightboxImage::new("banner.png", "notes.pdf").dimensions(5760, 800));
+        let (state, cx) = open_strip_in(cx, 700., pages.clone());
+        let zoom =
+            |cx: &mut gpui_kit::VisualTestContext| state.read_with(cx, |state, _| state.zoom());
+        assert!((zoom(cx) - width_zoom(700., 816.)).abs() < 1e-4);
+        // Scrolled to the banner, a resize still fits the page it opened at.
+        state.update(cx, |state, cx| state.show(2, cx));
+        resize(cx, 800., 800.);
+        assert!((zoom(cx) - width_zoom(800., 816.)).abs() < 1e-4);
+        state.update(cx, |state, cx| state.fit_width(cx));
+        assert!((zoom(cx) - width_zoom(800., 5760.)).abs() < 1e-4);
+        // Opened at the banner, it fits the banner.
+        state.update(cx, |state, cx| state.set_images(pages, 2, cx));
+        resize(cx, 900., 800.);
+        assert!((zoom(cx) - width_zoom(900., 5760.)).abs() < 1e-4);
+    }
+
+    /// A page far wider than the window still fits its width, below the
+    /// smallest zoom, and zooming out from there doesn't zoom in.
+    #[gpui_kit::test]
+    fn a_very_wide_page_still_fits(cx: &mut TestAppContext) {
+        let mut pages = letter_pages(1);
+        pages.push(LightboxImage::new("poster.png", "notes.pdf").dimensions(12000, 800));
+        let (state, cx) = open_strip_in(cx, 700., pages);
+        state.update(cx, |state, cx| {
+            state.show(1, cx);
+            state.reset_zoom(cx);
+        });
+        let fit = width_zoom(700., 12000.);
+        assert!(fit < super::MIN_STRIP_ZOOM);
+        let zoom =
+            |cx: &mut gpui_kit::VisualTestContext| state.read_with(cx, |state, _| state.zoom());
+        assert!((zoom(cx) - fit).abs() < 1e-5);
+        state.update(cx, |state, cx| state.zoom_out(cx));
+        assert!((zoom(cx) - fit).abs() < 1e-5, "nothing smaller to go to");
+        state.update(cx, |state, cx| state.zoom_in(cx));
+        assert_eq!(zoom(cx), super::MIN_STRIP_ZOOM);
+    }
+
+    /// The zoom buttons and keys go through round zooms from wherever the
+    /// strip is; `0` goes to 100%.
+    #[gpui_kit::test]
+    fn the_zoom_buttons_and_keys_step_through_round_zooms(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, test::TestQueryExt as _};
+        let (state, cx) = open_strip_in(cx, 760., letter_pages(3));
+        let zoom = |cx: &mut gpui_kit::VisualTestContext| {
+            (state.read_with(cx, |state, _| state.zoom()) * 100.).round() as u32
+        };
+        // 712 / 816: 87%.
+        assert_eq!(zoom(cx), 87);
+        let zoom_in = cx.update(|window, _| window.find_by_label("Zoom in").bounds().center());
+        let zoom_out = cx.update(|window, _| window.find_by_label("Zoom out").bounds().center());
+        let mut seen = vec![];
+        for _ in 0..3 {
+            cx.simulate_click(zoom_in, Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            seen.push(zoom(cx));
+        }
+        assert_eq!(seen, [90, 100, 110]);
+        cx.simulate_keystrokes("+ -");
+        assert_eq!(zoom(cx), 110);
+        cx.simulate_click(zoom_out, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(zoom(cx), 100);
+        cx.simulate_keystrokes("- - -");
+        assert_eq!(zoom(cx), 67);
+        cx.simulate_keystrokes("0");
+        assert_eq!(zoom(cx), 100);
+        // As far as the steps go, and no further.
+        for _ in 0..20 {
+            cx.simulate_keystrokes("+");
+        }
+        assert_eq!(zoom(cx), 500);
+        for _ in 0..30 {
+            cx.simulate_keystrokes("-");
+        }
+        assert_eq!(zoom(cx), 10);
+    }
+
+    /// The strip's percentage is a button: from anywhere it shows 100%,
+    /// and at 100% it fits the stage's width, past 125%, and keeps fitting
+    /// it as the window resizes.
+    #[gpui_kit::test]
+    fn the_percentage_switches_between_100_and_the_width(cx: &mut TestAppContext) {
+        use gpui_kit::{Modifiers, test::TestQueryExt as _};
+        let (state, cx) = open_strip_in(cx, 2560., letter_pages(3));
+        let zoom =
+            |cx: &mut gpui_kit::VisualTestContext| state.read_with(cx, |state, _| state.zoom());
+        let click = |cx: &mut gpui_kit::VisualTestContext, label: &str| {
+            let at = cx.update(|window, _| window.find_by_label(label).bounds().center());
+            cx.simulate_click(at, Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        click(cx, "Zoom 125%, show at actual size");
+        assert_eq!(zoom(cx), 1.);
+        click(cx, "Zoom 100%, fit to width");
+        let wide = width_zoom(2560., 816.);
+        assert!((zoom(cx) - wide).abs() < 1e-4, "{} {wide}", zoom(cx));
+        resize(cx, 1600., 800.);
+        assert!((zoom(cx) - width_zoom(1600., 816.)).abs() < 1e-4);
+        click(cx, "Zoom 190%, show at actual size");
+        assert_eq!(zoom(cx), 1.);
+    }
+
     /// An image whose size isn't known is square, as wide as the widest.
     #[gpui_kit::test]
     fn an_unknown_size_is_square_in_a_strip(cx: &mut TestAppContext) {
@@ -2044,7 +2815,7 @@ mod tests {
         state.read_with(cx, |state, _| {
             assert_eq!(
                 (state.zoom(), state.pan(), state.scroll(), state.index()),
-                (1., Point::default(), px(0.), 0)
+                (super::STRIP_OPEN_MAX, Point::default(), px(0.), 0)
             );
         });
     }

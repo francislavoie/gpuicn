@@ -550,6 +550,21 @@ pub enum UiText {
     },
     /// "Zoom {percent}%", the lightbox's zoom status.
     Zoom(u32),
+    /// "Zoom {percent}%, show at actual size": the name of a lightbox
+    /// strip's percentage, when a click shows 100%.
+    ZoomActualSize(u32),
+    /// "Zoom {percent}%, fit to width": the name of a lightbox strip's
+    /// percentage, when a click fits the width.
+    ZoomFitWidth(u32),
+    /// "Actual size", the tooltip of a lightbox strip's percentage.
+    ActualSize,
+    /// "Fit to width", the tooltip of a lightbox strip's percentage.
+    FitWidth,
+    /// "Zoom {percent}%, fit to window": the name of a lightbox picture's
+    /// percentage, when a click fits it to the window.
+    ZoomFitWindow(u32),
+    /// "Fit to window", the tooltip of a lightbox picture's percentage.
+    FitWindow,
     /// "Message failed to send.".
     MessageFailed,
     /// "Retry", resending a failed message.
@@ -750,6 +765,12 @@ impl UiText {
             Self::ImageViewer(_) => "image-viewer",
             Self::Position { .. } => "position",
             Self::Zoom(_) => "zoom",
+            Self::ZoomActualSize(_) => "zoom-actual-size",
+            Self::ZoomFitWidth(_) => "zoom-fit-width",
+            Self::ActualSize => "actual-size",
+            Self::FitWidth => "fit-width",
+            Self::ZoomFitWindow(_) => "zoom-fit-window",
+            Self::FitWindow => "fit-window",
             Self::MessageFailed => "message-failed",
             Self::Retry => "retry",
             Self::Delete => "delete",
@@ -859,6 +880,16 @@ impl UiText {
             Self::ColorChroma => "Chroma",
             Self::ColorLightness => "Lightness",
             Self::Zoom(percent) => return format!("Zoom {percent}%").into(),
+            Self::ZoomActualSize(percent) => {
+                return format!("Zoom {percent}%, show at actual size").into();
+            }
+            Self::ZoomFitWidth(percent) => return format!("Zoom {percent}%, fit to width").into(),
+            Self::ActualSize => "Actual size",
+            Self::FitWidth => "Fit to width",
+            Self::ZoomFitWindow(percent) => {
+                return format!("Zoom {percent}%, fit to window").into();
+            }
+            Self::FitWindow => "Fit to window",
             Self::SkinToneName(tone) => SKIN_TONES[usize::from(*tone).min(SKIN_TONES.len() - 1)],
             Self::Close => "Close",
             Self::CloseNotification => "Close notification",

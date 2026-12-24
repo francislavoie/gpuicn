@@ -3320,6 +3320,7 @@ dependencies = [
  "gpui-icons",
  "gpui-kit",
  "gpui_platform",
+ "image",
  "serde_json",
  "web-time",
 ]

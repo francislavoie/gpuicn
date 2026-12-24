@@ -42,6 +42,8 @@ pub(crate) fn single_image(
 /// Document pages
 ///
 /// A strip shows the images as one column to scroll through, like a PDF's pages.
+/// At 100% each image is its natural size; it opens fitted to the width, at
+/// most 125%, and the percentage switches between 100% and the width.
 pub(crate) fn document_pages(
     _view: &Showcase,
     window: &mut Window,
@@ -52,6 +54,7 @@ pub(crate) fn document_pages(
             "https://raw.githubusercontent.com/karyalabs/gpuicn/0f4ecbfad9ccd443af0925137c88d87996e999f7/docs/images/catalog-hero.png",
             "catalog-hero.png",
         )
+        .dimensions(1440, 560)
         .caption(format!("Page {}", index + 1))
     };
     let handle = window
