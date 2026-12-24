@@ -1106,7 +1106,9 @@ impl Render for MenuState {
                         .occlude()
                         .child(popup),
                 )
-                .with_priority(gpui_kit::base::POPUP_PRIORITY + depth),
+                .with_priority(gpui_kit::base::layer_priority(
+                    gpui_kit::base::POPUP_PRIORITY + depth,
+                )),
             );
         }
         root

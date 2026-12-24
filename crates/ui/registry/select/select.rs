@@ -503,6 +503,57 @@ impl EventEmitter<SelectEvent> for SelectState {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Field {
+        state: Entity<SelectState>,
+    }
+
+    impl Render for Field {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().p(gpui_kit::px(20.)).w(gpui_kit::px(240.)).child(
+                div()
+                    .debug_selector(|| "field".into())
+                    .child(Select::new(&self.state)),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn pressing_the_trigger_again_closes_the_list(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(super::super::theme::init);
+        let (view, cx) = cx.add_window_view(|window, cx| Field {
+            state: cx.new(|cx| {
+                SelectState::new(
+                    [
+                        SelectItem::new("pear", "Pear"),
+                        SelectItem::new("fig", "Fig"),
+                    ],
+                    window,
+                    cx,
+                )
+            }),
+        });
+        let state = view.read_with(cx, |field, _| field.state.clone());
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        let field = cx.debug_bounds("field").unwrap();
+        cx.simulate_click(field.center(), gpui_kit::Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            state.read_with(cx, |state, _| state.is_open()),
+            "a press opens it"
+        );
+        // The press lands outside the open list, on the trigger: it closes
+        // the list once, and is not undone by the trigger's own click.
+        cx.simulate_click(field.center(), gpui_kit::Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            !state.read_with(cx, |state, _| state.is_open()),
+            "a second press closes it"
+        );
+    }
     #[gpui_kit::test]
     fn choosing_an_option_without_a_rendered_editor(cx: &mut gpui_kit::TestAppContext) {
         let window = cx.add_empty_window();
@@ -1011,9 +1062,15 @@ impl Render for SelectState {
                 .text_color(colors.popover_foreground)
                 .p(theme.space(1.))
                 .shadow(theme.shadows.md.to_vec())
-                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                    this.set_open(false, window, cx);
-                }));
+                // A press on the trigger is left to its click, which closes
+                // the list; closing here too would have that click open it again.
+                .on_mouse_down_out(cx.listener(
+                    |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                        if !this.bounds.contains(&event.position) {
+                            this.set_open(false, window, cx);
+                        }
+                    },
+                ));
             if visible.is_empty() || self.loading {
                 list = list.child(
                     div()
@@ -1100,7 +1157,9 @@ impl Render for SelectState {
                         .occlude()
                         .child(list),
                 )
-                .with_priority(gpui_kit::base::POPUP_PRIORITY),
+                .with_priority(gpui_kit::base::layer_priority(
+                    gpui_kit::base::POPUP_PRIORITY,
+                )),
             );
         }
         let root = BaseSelect::new(id.clone())

@@ -548,7 +548,7 @@ impl RenderOnce for HoverPopover {
                         .occlude()
                         .child(popup),
                 )
-                .with_priority(POPUP_PRIORITY),
+                .with_priority(gpui_kit::base::layer_priority(POPUP_PRIORITY)),
             );
         }
         apply_style(root, &self.style)
