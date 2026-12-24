@@ -6,13 +6,8 @@ Notable changes to gpuicn. Detailed notes for each release are in
 
 ## Unreleased
 
-## 0.16.3
-
 ### Added
 
-- Toast: `Notice::placement(placement)` shows one notification at another corner or edge than the rest, such as one that needs an answer at the top. Each position is a stack of its own, so hovering one pauses only its timeouts, and positions that would overlap in a narrow window follow one another. `ToastState::set_placement_inset(placement, horizontal, vertical, cx)` sets one position's distance from the window's edges, such as to stay below a title bar.
-- Toast: `Notice::media(...)` leads a notification with an element, such as an avatar or an icon.
-- Avatar Group: `face_tooltips(true)` shows each face's own name on hover, and on the `+N` chip the names it stands for, instead of one tooltip with every name.
 - Lightbox: the bar moves the window as a title bar does, since the viewer covers the window's own title area: drag it to move the window, double-click to zoom it, and on client-decorated Linux right-click for the window menu. Its buttons keep their clicks. It leaves room for macOS's traffic lights.
 - Theme: `primitives::window_insets(window)` and `window_content(window)` give the window's content area inside a client-decorated window's shadow and border, for layers that cover the window.
 
@@ -23,6 +18,19 @@ Notable changes to gpuicn. Detailed notes for each release are in
 ### Fixed
 
 - Lightbox and Toast: in a window that draws its own shadow and border (Linux under client-side decorations, floating), the viewer and the toasts lie inside the window's content instead of over the shadow, where the window's frame cut off the viewer's title and the toasts' edges.
+- Select, Popover and Menu: in a dialog their popups show above it, where they opened underneath and couldn't be seen.
+- Select: pressing the trigger of an open list closes it, where the list opened again at once.
+
+## 0.16.3
+
+### Added
+
+- Toast: `Notice::placement(placement)` shows one notification at another corner or edge than the rest, such as one that needs an answer at the top. Each position is a stack of its own, so hovering one pauses only its timeouts, and positions that would overlap in a narrow window follow one another. `ToastState::set_placement_inset(placement, horizontal, vertical, cx)` sets one position's distance from the window's edges, such as to stay below a title bar.
+- Toast: `Notice::media(...)` leads a notification with an element, such as an avatar or an icon.
+- Avatar Group: `face_tooltips(true)` shows each face's own name on hover, and on the `+N` chip the names it stands for, instead of one tooltip with every name.
+
+### Fixed
+
 - Message List: a click on the jump pill no longer also clicks the message under it, such as a picture that opened.
 - OTP Field: pasting a code works in a browser, where it did nothing.
 
